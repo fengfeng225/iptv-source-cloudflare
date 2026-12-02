@@ -12,7 +12,7 @@
     {
       "binding": "DB",
       "database_name": "iptv-source-db",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "f0f18a27-504a-4a07-9137-4d0ad9fde78a",
       "migrations_dir": "migrations",
     },
   ],
@@ -23,3 +23,4 @@
   "triggers": { "crons": ["17 19 * * *"] },
   "observability": { "enabled": true },
 }
+
