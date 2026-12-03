@@ -24,7 +24,7 @@ import {
   parseNetworkRules,
 } from './network';
 import { configFor, epgURLs, normalizePath, validatePath, renderPlaylist } from './playlist';
-import { ingestSource, normalizeKey, similarity, decodePlaylist } from './ingest';
+import { ingestSource, normalizeKey, decodePlaylist } from './ingest';
 import { deleteSource } from './sources';
 import {
   pendingRows,
@@ -33,14 +33,18 @@ import {
   confirmPending,
   mergePending,
   reviewSelection,
+  deleteAllPendingChannels,
   deletePendingChannels,
   deletePendingLines,
+  rawGroupDiffers,
+  splitChannelGroups,
 } from './review';
 import {
   ChannelInputError,
   channelNumber,
   createManualChannel,
   deleteChannels,
+  findChannelInGroup,
   manualSourceStatement,
 } from './channels';
 
@@ -432,12 +436,14 @@ admin.get('/_admin/channels/:id', async (c) => {
     channel.id,
   ]);
   const streams = await store.all(
-    'SELECT s.*,src.name source_name,src.origin source_origin FROM streams s JOIN sources src ON src.id=s.source_id WHERE s.channel_id=? ORDER BY s.is_default DESC,s.priority DESC,s.id',
+    'SELECT s.*,src.name source_name,src.origin source_origin,src.format source_format FROM streams s JOIN sources src ON src.id=s.source_id WHERE s.channel_id=? ORDER BY s.is_default DESC,s.priority DESC,s.id',
     [channel.id],
   );
+  const splitCount = streams.filter((s) => rawGroupDiffers(s, channel.group_name)).length;
   const viewers = await store.all('SELECT * FROM viewers ORDER BY id');
   return page(c, 'channel_detail.html', {
     channel,
+    can_split_groups: splitCount > 0 && splitCount < streams.length,
     streams: streams.map((s) => ({
       ...s,
       source: { name: s.source_name, origin: s.source_origin },
@@ -451,6 +457,11 @@ admin.get('/_admin/channels/:id', async (c) => {
     ]),
   });
 });
+admin.post('/_admin/channels/:id/split-groups', async (c) => {
+  const id = int(c.req.param('id'));
+  const moved = await splitChannelGroups(c.get('store'), id, false);
+  return redirect(c, `/_admin/channels/${id}`, `已按原始分组拆分 ${moved} 条线路`);
+});
 admin.post('/_admin/channels/:id/update', async (c) => {
   const store = c.get('store'),
     f = await data(c),
@@ -458,6 +469,15 @@ admin.post('/_admin/channels/:id/update', async (c) => {
   if (!(await one(c, 'channels', id))) throw new Error('频道不存在');
   const name = text(f, 'name');
   if (!name) throw new Error('频道名称不能为空');
+  const group = text(f, 'group_name');
+  const currentGroup = group
+    ? await store.one('SELECT id FROM groups WHERE name=?', [group])
+    : null;
+  if (
+    (!group || currentGroup) &&
+    (await findChannelInGroup(store, name, currentGroup?.id ?? null, id))
+  )
+    throw new Error('同一分组已有该名称的频道');
   let number: number | null;
   try {
     number = await channelNumber(store, text(f, 'chno'), id);
@@ -468,7 +488,7 @@ admin.post('/_admin/channels/:id/update', async (c) => {
   await store.write([
     store.update('channels', id, {
       name,
-      group_id: await groupID(store, text(f, 'group_name')),
+      group_id: currentGroup?.id ?? (await groupID(store, group)),
       region: text(f, 'region', 'national'),
       region_manual: 1,
       chno: number,
@@ -623,13 +643,13 @@ admin.post('/_admin/streams/:id/assign', async (c) => {
   let target = await one(c, 'channels', f.get('target_channel_id'));
   const name = text(f, 'target_name');
   if (!target && name) {
-    target = await store.one('SELECT * FROM channels WHERE key=? OR name=?', [
-      normalizeKey(name),
-      name,
-    ]);
+    const matches = await store.all('SELECT * FROM channels WHERE name=?', [name]);
+    if (matches.length > 1) throw new Error('有多个分组的同名频道，请填写目标频道 ID');
+    target = matches[0] ?? (await findChannelInGroup(store, name, null)) ?? null;
     if (!target) {
-      await store.write([store.insert('channels', { key: normalizeKey(name), name, reviewed: 1 })]);
-      target = await store.one('SELECT * FROM channels WHERE key=?', [normalizeKey(name)]);
+      const form = new FormData();
+      form.set('name', name);
+      target = { id: await createManualChannel(store, form) };
     }
   }
   if (!target) throw new Error('目标频道不存在');
@@ -648,36 +668,20 @@ admin.get('/_admin/review', async (c) => {
     q = (c.req.query('q') ?? '').trim(),
     group = c.req.query('group_id') ?? '',
     channels = await channelRows(store),
-    pending = (await pendingRows(store)).filter(
+    allPending = await pendingRows(store),
+    pending = allPending.filter(
       (ch) =>
         (!q || (ch.name + ' ' + ch.key).toLowerCase().includes(q.toLowerCase())) &&
         (!group || ch.group_id === int(group)),
     ),
-    aliases = await store.all('SELECT channel_id,alias_norm FROM channel_aliases'),
     paging = pagination(c, pending.length, 50);
   const rows = pending
     .slice((paging.page - 1) * paging.per_page, paging.page * paging.per_page)
-    .map((ch) => [
-      ch,
-      ch.stream_count,
-      channels
-        .map((other) => ({
-          channel: other,
-          score: Math.max(
-            similarity(ch.key, other.key),
-            similarity(ch.key, normalizeKey(other.name)),
-            ...aliases
-              .filter((a) => a.channel_id === other.id)
-              .map((a) => similarity(ch.key, a.alias_norm)),
-          ),
-        }))
-        .filter((v) => v.score >= 70)
-        .sort((a, b) => b.score - a.score || a.channel.id - b.channel.id)
-        .slice(0, 3),
-    ]);
+    .map((ch) => [ch, ch.stream_count, channels.filter((other) => other.name === ch.name)]);
   return page(c, 'review.html', {
     rows,
     ...paging,
+    pending_count: allPending.length,
     q,
     group_id: group,
     groups: await usedGroups(store, 'pending_channels'),
@@ -690,7 +694,7 @@ admin.get('/_admin/review/:id/merge-options', async (c) => {
   c.header('Cache-Control', 'no-store');
   if (!pending) return c.json({ error: '待确认频道不存在，请刷新页面' }, 404);
   const targets = await store.all(
-      'SELECT id,name,chno,logo FROM channels ORDER BY chno IS NULL,chno,name,id',
+      'SELECT c.id,c.name,c.chno,c.logo,g.name group_name FROM channels c LEFT JOIN groups g ON g.id=c.group_id ORDER BY c.chno IS NULL,c.chno,c.name,c.id',
     ),
     targetID = int(c.req.query('target_id')),
     target = targets.find((t) => t.id === targetID) ?? null;
@@ -705,6 +709,11 @@ admin.get('/_admin/review/:id/merge-options', async (c) => {
     existing: displayLines(existing),
   });
 });
+admin.post('/_admin/review/:id/split-groups', async (c) => {
+  const f = await data(c);
+  const moved = await splitChannelGroups(c.get('store'), int(c.req.param('id')), true);
+  return redirect(c, reviewReturn(f), `已按原始分组拆分 ${moved} 条待确认线路`);
+});
 admin.post('/_admin/review/confirm-all', async (c) => {
   const f = await data(c),
     store = c.get('store'),
@@ -712,17 +721,26 @@ admin.post('/_admin/review/confirm-all', async (c) => {
   await confirmPending(store, ids);
   return redirect(c, reviewReturn(f), `已将 ${ids.length} 个待确认频道加入正式频道库`);
 });
+admin.post('/_admin/review/batch-confirm', async (c) => {
+  const f = await data(c);
+  const count = await confirmPending(c.get('store'), reviewSelection(f.getAll('pending_ids')));
+  return redirect(c, reviewReturn(f), `已将 ${count} 个待确认频道加入正式频道库`);
+});
+admin.post('/_admin/review/delete-all', async (c) => {
+  const f = await data(c);
+  const result = await deleteAllPendingChannels(c.get('store'));
+  return redirect(c, reviewReturn(f), pendingDeletionMessage(result));
+});
+const pendingDeletionMessage = ({ channels, streams }: { channels: number; streams: number }) =>
+  `已永久删除 ${channels} 个待确认频道及 ${streams} 条待确认线路`;
+
 admin.post('/_admin/review/batch-delete', async (c) => {
   const f = await data(c);
   const result = await deletePendingChannels(
     c.get('store'),
     reviewSelection(f.getAll('pending_ids')),
   );
-  return redirect(
-    c,
-    reviewReturn(f),
-    `已永久删除 ${result.channels} 个待确认频道及 ${result.streams} 条待确认线路`,
-  );
+  return redirect(c, reviewReturn(f), pendingDeletionMessage(result));
 });
 admin.post('/_admin/review/:id/delete', async (c) => {
   const f = await data(c);
@@ -730,11 +748,7 @@ admin.post('/_admin/review/:id/delete', async (c) => {
     c.get('store'),
     reviewSelection([c.req.param('id')], 1),
   );
-  return redirect(
-    c,
-    reviewReturn(f),
-    `已永久删除 ${result.channels} 个待确认频道及 ${result.streams} 条待确认线路`,
-  );
+  return redirect(c, reviewReturn(f), pendingDeletionMessage(result));
 });
 admin.post('/_admin/review/:id/streams/delete', async (c) => {
   const f = await data(c);

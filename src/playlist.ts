@@ -3,6 +3,7 @@ import type { Row, ViewerEnv } from './types';
 import { Store, int, json } from './store';
 import { compatible } from './network';
 import { sha256 } from './security';
+import { playbackIdentity } from './ingest';
 
 export const reasonLabels: Record<string, string> = {
   ok: '可用',
@@ -128,6 +129,7 @@ export function renderEntry(
   group: string,
   chno: number | null,
   ending: string,
+  url = stream.url,
 ): string {
   const attrs: Record<string, string> = {};
   if (channel.tvg_id || stream.tvg_id) attrs['tvg-id'] = channel.tvg_id || stream.tvg_id;
@@ -153,14 +155,19 @@ export function renderEntry(
     ...(payload.vlc_opts ?? []),
     ...(payload.kodiprops ?? []),
     ...(payload.directives ?? []),
-    stream.url,
+    url,
   ].join(ending);
 }
-export async function loadRows(store: Store): Promise<{ stream: Row; channel: Row }[]> {
-  const rows =
-    await store.all(`SELECT s.*,c.id c_id,c.name c_name,c.key c_key,c.group_id c_group_id,c.logo c_logo,c.tvg_id c_tvg_id,c.chno c_chno,c.region c_region,c.adult c_adult,g.name c_group_name
+export async function loadRows(
+  store: Store,
+  streamID?: number,
+): Promise<{ stream: Row; channel: Row }[]> {
+  const rows = await store.all(
+    `SELECT s.*,c.id c_id,c.name c_name,c.key c_key,c.group_id c_group_id,c.logo c_logo,c.tvg_id c_tvg_id,c.chno c_chno,c.region c_region,c.adult c_adult,g.name c_group_name
     FROM streams s JOIN channels c ON c.id=s.channel_id JOIN sources src ON src.id=s.source_id LEFT JOIN groups g ON g.id=c.group_id
-    WHERE s.enabled=1 AND s.excluded=0 AND c.enabled=1 AND src.enabled=1`);
+    WHERE s.enabled=1 AND s.excluded=0 AND c.enabled=1 AND src.enabled=1${streamID == null ? '' : ' AND s.id=?'}`,
+    streamID == null ? [] : [streamID],
+  );
   return rows.map((row) => ({
     stream: row,
     channel: {
@@ -188,6 +195,7 @@ export async function renderPlaylist(
   subscription: Row,
   viewer: ViewerEnv,
   debug = false,
+  playbackURL?: (stream: Row) => Promise<string>,
 ): Promise<RenderResult> {
   const profile =
     subscription.profile ??
@@ -242,8 +250,9 @@ export async function renderPlaylist(
         a.id - b.id,
     );
     bucket.streams = bucket.streams.filter((s) => {
-      if (seen.has(s.url)) return false;
-      seen.add(s.url);
+      const identity = playbackIdentity(s.url, json<Row>(s.attrs_json, {}));
+      if (seen.has(identity)) return false;
+      seen.add(identity);
       return true;
     });
     available.push(bucket);
@@ -307,7 +316,8 @@ export async function renderPlaylist(
         : (config.group_map?.[ch.group?.name] ?? ch.group?.name ?? '未分组'),
       chno = numbers.get(ch.id) ?? null;
     for (const stream of bucket.streams) {
-      lines.push(renderEntry(ch, stream, group, chno, ending));
+      const url = playbackURL ? await playbackURL(stream) : stream.url;
+      lines.push(renderEntry(ch, stream, group, chno, ending, url));
       emitted++;
     }
     channels.push({
