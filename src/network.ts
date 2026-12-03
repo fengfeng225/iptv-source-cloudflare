@@ -233,7 +233,8 @@ export async function resolveViewer(
         {
           carrier: info.carrier,
           region: info.region,
-          supports_ipv4: info.version === 4,
+          // An IPv6 request does not imply that IPv4 playback is unavailable.
+          supports_ipv4: info.version === 4 || info.version === 6,
           supports_ipv6: info.version === 6,
         },
         true,

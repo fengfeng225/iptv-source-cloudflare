@@ -37,6 +37,55 @@ document.addEventListener("submit", (event) => {
   }
 });
 
+function selectedMultiOptions(select) {
+  return [...select.querySelectorAll(".multi-select-option")].filter(
+    option => option.querySelector('input[type="checkbox"]').checked
+  );
+}
+
+function updateMultiSelect(select) {
+  const selected = selectedMultiOptions(select);
+  const names = selected.map(option => option.querySelector("[data-option-label]").textContent.trim());
+  const summary = select.querySelector("[data-selected-summary]");
+  const fullText = names.join("、");
+  select.querySelector("summary").title = fullText || select.dataset.placeholder;
+  summary.textContent = fullText || select.dataset.placeholder;
+  if (names.length && summary.clientWidth > 0 && summary.scrollWidth > summary.clientWidth) {
+    const suffix = names.length > 1 ? `等 ${names.length} 项` : "";
+    let visible = names.length - 1;
+    while (visible > 0) {
+      summary.textContent = names.slice(0, visible).join("、") + suffix;
+      if (summary.scrollWidth <= summary.clientWidth) break;
+      visible--;
+    }
+    if (!visible) {
+      const characters = Array.from(names[0]);
+      do {
+        characters.pop();
+        summary.textContent = characters.join("") + "…" + suffix;
+      } while (characters.length && summary.scrollWidth > summary.clientWidth);
+    }
+  }
+  if (select.hasAttribute("data-multi-ordered")) {
+    select.querySelectorAll(".multi-select-option").forEach(option => {
+      const index = selected.indexOf(option);
+      option.querySelector(".multi-select-reorder").hidden = index < 0;
+      option.querySelector('[data-multi-move="-1"]').disabled = index <= 0;
+      option.querySelector('[data-multi-move="1"]').disabled = index < 0 || index === selected.length - 1;
+    });
+  }
+}
+
+const multiSelects = [...document.querySelectorAll("[data-multi-select]")];
+multiSelects.forEach(updateMultiSelect);
+if (multiSelects.length) {
+  const observer = new ResizeObserver(entries => {
+    entries.forEach(entry => updateMultiSelect(entry.target.closest("[data-multi-select]")));
+  });
+  multiSelects.forEach(select => observer.observe(select.querySelector("[data-selected-summary]")));
+  document.fonts?.ready.then(() => multiSelects.forEach(updateMultiSelect));
+}
+
 document.addEventListener("change", (event) => {
   if (event.target.matches("[data-page-size]")) {
     event.target.form.elements.page.value = "1";
@@ -44,9 +93,18 @@ document.addEventListener("change", (event) => {
   }
   const multiSelect = event.target.closest("[data-multi-select]");
   if (multiSelect) {
-    const count = multiSelect.querySelectorAll('input[type="checkbox"]:checked').length;
-    multiSelect.querySelector("[data-selected-summary]").textContent =
-      count ? `已选 ${count} 项` : multiSelect.dataset.placeholder;
+    if (multiSelect.hasAttribute("data-multi-ordered") && event.target.type === "checkbox") {
+      const row = event.target.closest(".multi-select-option");
+      const list = row.parentElement;
+      if (event.target.checked) {
+        const previous = selectedMultiOptions(multiSelect).filter(option => option !== row).at(-1);
+        if (previous) previous.after(row);
+        else list.prepend(row);
+      } else {
+        list.append(row);
+      }
+    }
+    updateMultiSelect(multiSelect);
   }
   if (event.target.matches("[data-review-check-all]")) {
     document.querySelectorAll('input.review-select[form="review-batch-form"]').forEach(box => { box.checked = event.target.checked; });
@@ -111,7 +169,22 @@ document.addEventListener("click", async (event) => {
   if (clear) {
     const select = clear.closest("[data-multi-select]");
     select.querySelectorAll('input[type="checkbox"]').forEach(box => { box.checked = false; });
-    select.querySelector("[data-selected-summary]").textContent = select.dataset.placeholder;
+    updateMultiSelect(select);
+    return;
+  }
+  const move = event.target.closest("[data-multi-move]");
+  if (move) {
+    const select = move.closest("[data-multi-select]");
+    const selected = selectedMultiOptions(select);
+    const row = move.closest(".multi-select-option");
+    const direction = Number(move.dataset.multiMove);
+    const neighbour = selected[selected.indexOf(row) + direction];
+    if (neighbour) {
+      if (direction < 0) neighbour.before(row);
+      else neighbour.after(row);
+      updateMultiSelect(select);
+      move.focus();
+    }
     return;
   }
   const reviewOpener = event.target.closest("[data-review-open]");

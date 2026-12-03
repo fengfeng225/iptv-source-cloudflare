@@ -23,7 +23,7 @@ import {
   checkIP,
   parseNetworkRules,
 } from './network';
-import { configFor, normalizePath, validatePath, renderPlaylist } from './playlist';
+import { configFor, epgURLs, normalizePath, validatePath, renderPlaylist } from './playlist';
 import { ingestSource, normalizeKey, similarity, decodePlaylist } from './ingest';
 import { deleteSource } from './sources';
 import {
@@ -820,7 +820,12 @@ admin.get('/_admin/profiles/:slug', async (c) => {
     sources = await store.all('SELECT id,name,enabled FROM sources ORDER BY name,id');
   const groupNames = new Set<string>(groups.map((g) => g.name));
   const groupOptions = [
-    ...new Set<string>([...groupNames, ...config.include_groups, ...config.exclude_groups]),
+    ...new Set<string>([
+      ...groupNames,
+      ...config.include_groups,
+      ...config.exclude_groups,
+      ...config.group_order,
+    ]),
   ].map((name) => ({
     value: name,
     label: name + (groupNames.has(name) ? '' : '（当前频道库未使用）'),
@@ -832,11 +837,16 @@ admin.get('/_admin/profiles/:slug', async (c) => {
   for (const id of config.include_source_ids)
     if (!sources.some((s) => s.id === id))
       sourceOptions.push({ value: id, label: `已删除来源 #${id}` });
+  const orderedGroups = [
+    ...new Set<string>([...config.group_order, ...groupOptions.map((g) => g.value)]),
+  ];
   return page(c, 'profile_detail.html', {
     profile,
     config,
     group_options: groupOptions,
+    ordered_group_options: orderedGroups.map((name) => groupOptions.find((g) => g.value === name)!),
     source_options: sourceOptions,
+    epg_urls_text: epgURLs(config.epg_url).join('\n'),
     pinned_channels: pinned,
     viewers,
     selected_viewer: selected || null,
@@ -863,7 +873,7 @@ admin.post('/_admin/profiles/:slug/update', async (c) => {
     'group_order',
   ]) {
     const values =
-      ['include_groups', 'exclude_groups'].includes(key) &&
+      ['include_groups', 'exclude_groups', 'group_order'].includes(key) &&
       f.get('group_selection_mode') === 'multiple'
         ? f.getAll(key).map(String).filter(Boolean)
         : f.getAll(key).flatMap((v) => csv(v));
@@ -889,7 +899,7 @@ admin.post('/_admin/profiles/:slug/update', async (c) => {
     ? text(f, 'numbering')
     : 'fixed';
   config.line_ending = text(f, 'line_ending') === 'crlf' ? 'crlf' : 'lf';
-  config.epg_url = text(f, 'epg_url') || null;
+  config.epg_url = epgURLs(f.get('epg_url')).join(',') || null;
   await store.write([
     store.update('profiles', profile.id, {
       name: text(f, 'name') || profile.slug,

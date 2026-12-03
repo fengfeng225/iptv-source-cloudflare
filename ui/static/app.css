@@ -140,16 +140,22 @@ textarea { min-height: 95px; resize: vertical; font-family: var(--mono); line-he
 .pagination-form select, .pagination-form input { width: auto; margin: 0; padding: 6px 8px; }
 .pagination-form input { width: 72px; }
 .field-label { display: block; color: #62748a; font-size: 12px; }
+.group-selection-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
 .multi-select-field { min-width: 0; }
 .multi-select { position: relative; margin-top: 6px; }
 .multi-select > summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; list-style: none; border: 1px solid #dfe5ec; border-radius: 7px; padding: 9px 11px; color: var(--text); background: var(--panel); }
+.multi-select [data-selected-summary] { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.multi-select > summary > [aria-hidden] { flex: none; }
 .multi-select > summary::-webkit-details-marker { display: none; }
 .multi-select[open] > summary { margin-bottom: 0; border-color: #65a6b4; color: var(--accent); }
 .multi-select-menu { position: absolute; top: calc(100% + 5px); left: 0; right: 0; min-width: min(280px, 100%); z-index: 20; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); box-shadow: 0 8px 22px #14243a14; }
 .multi-select-menu > input { margin: 0; }
 .multi-select-toolbar { display: flex; justify-content: space-between; gap: 10px; padding: 10px 0; }
 .multi-select-options { max-height: 240px; overflow-y: auto; overscroll-behavior: contain; }
-.multi-select-option { display: flex; align-items: flex-start; gap: 6px; padding: 8px; border-radius: 5px; cursor: pointer; overflow-wrap: anywhere; }
+.multi-select-option { display: flex; align-items: center; gap: 6px; padding: 8px; border-radius: 5px; overflow-wrap: anywhere; }
+.multi-select-choice { display: flex; align-items: flex-start; flex: 1; min-width: 0; gap: 6px; cursor: pointer; }
+.multi-select-reorder { display: flex; flex: none; gap: 4px; }
+.multi-select-reorder .btn { padding: 3px 7px; }
 .multi-select-option:hover { background: var(--bg-soft); }
 .multi-select-option input { margin-top: 2px; }
 @media (max-width: 640px) { .pagination-form { width: 100%; } .pagination-links { gap: 4px; } }
