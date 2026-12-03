@@ -42,6 +42,28 @@ export const cleanName = (value: string) =>
   stripNoise(stripBrackets(value.normalize('NFKC')).replace(/\s+/g, ' '))
     .replace(/[\s\-_·|]+$/g, '')
     .trim() || value.trim();
+export const groupedChannelKey = (key: string, groupID: number | null) =>
+  groupID == null ? key : `group:${groupID}:${key}`;
+export const catalogChannelIdentity = (name: string, groupID: number | null) =>
+  groupedChannelKey(normalizeKey(name) || name, groupID);
+
+export function declaredUserAgent(payload: Row): string {
+  const attribute = Object.entries(payload?.attrs ?? {}).find(
+    ([key]) => key.toLowerCase() === 'http-user-agent',
+  )?.[1];
+  const option = (Array.isArray(payload?.vlc_opts) ? payload.vlc_opts : [])
+    .map((value: string) => /^#EXTVLCOPT:http-user-agent=(.*)$/i.exec(value)?.[1])
+    .filter(Boolean)
+    .at(-1);
+  const value = String(attribute || option || '').trim();
+  return /^[\x20-\x7e]{1,512}$/.test(value) ? value : '';
+}
+
+export const playbackIdentity = (url: string, payload: Row) =>
+  JSON.stringify([url, payload?.vlc_opts ?? [], declaredUserAgent(payload)]);
+
+export const importedGroupName = (line: Row, payload = json<Row>(line.attrs_json, {})) =>
+  String(payload?.attrs?.['group-title'] ?? '').trim() || line.group_title_raw?.trim() || null;
 export const isAdult = (name: string, group = '') =>
   constants.ADULT_KEYWORDS.some((k) =>
     (name + ' ' + group).toLowerCase().includes(k.toLowerCase()),
@@ -138,12 +160,12 @@ export function parsePlaylist(text: string, format = 'auto'): Entry[] {
         pending.attrs = attrs(
           line.slice(8, comma < 0 ? undefined : comma).replace(/^\s*-?\d+(?:\.\d+)?\s*/, ''),
         );
-        pending.group_title = group;
+        pending.group_title = pending.attrs['group-title']?.trim() || group;
         continue;
       }
       if (line.startsWith('#EXTGRP:')) {
         group = line.slice(8).trim() || null;
-        if (pending && !pending.group_title) pending.group_title = group;
+        if (pending && !pending.attrs['group-title']?.trim()) pending.group_title = group;
         continue;
       }
       if (line.startsWith('#')) {
@@ -157,7 +179,7 @@ export function parsePlaylist(text: string, format = 'auto'): Entry[] {
       pending ??= entry();
       pending.url = line;
       pending.name ||= line.split('?')[0].replace(/\/$/, '').split('/').at(-1) || line;
-      pending.group_title ||= pending.attrs['group-title'] || group;
+      pending.group_title ||= group;
       entries.push(pending);
       pending = null;
     }
@@ -236,13 +258,17 @@ export function publicURL(value: string): URL {
     throw new Error('云端只允许公开 HTTP(S) 地址');
   return url;
 }
-export async function publicFetch(value: string, headers: HeadersInit = {}): Promise<Response> {
+export async function publicFetch(
+  value: string,
+  headers: HeadersInit = {},
+  signal?: AbortSignal,
+): Promise<Response> {
   let url = publicURL(value);
   for (let hops = 0; hops < 5; hops++) {
     const response = await fetch(url, {
       headers,
       redirect: 'manual',
-      signal: AbortSignal.timeout(15000),
+      signal: signal ?? AbortSignal.timeout(15000),
     });
     if (response.status >= 300 && response.status < 400 && response.headers.has('location')) {
       const next = publicURL(new URL(response.headers.get('location')!, url).href);
@@ -316,37 +342,43 @@ export async function ingestSource(store: Store, source: Row, force = false): Pr
     stats.parsed = entries.length;
     if (!entries.length) throw new Error('未解析到有效播放条目，保留现有数据');
     if (entries.length > 5000) throw new Error('单个源最多 5000 条线路，请拆分源文件');
-    const [channels, aliases, groups, allStreams, retainedSources, pendingChannels] =
-      await Promise.all([
-        store.all('SELECT * FROM channels'),
-        store.all('SELECT * FROM channel_aliases'),
-        store.all('SELECT * FROM groups'),
-        store.all('SELECT * FROM streams'),
-        store.all("SELECT id FROM sources WHERE origin='manual' AND format='retained'"),
-        store.all('SELECT * FROM pending_channels'),
-      ]);
-    const channelMap = new Map(channels.map((c) => [c.key, c])),
-      nameMap = new Map(channels.map((c) => [normalizeKey(c.name), c])),
-      byID = new Map(channels.map((c) => [c.id, c])),
-      aliasMap = new Map(aliases.map((a) => [a.alias_norm, a.channel_id]));
+    const [channels, groups, allStreams, retainedSources, pendingChannels] = await Promise.all([
+      store.all('SELECT * FROM channels'),
+      store.all('SELECT * FROM groups'),
+      store.all('SELECT * FROM streams'),
+      store.all("SELECT id FROM sources WHERE origin='manual' AND format='retained'"),
+      store.all('SELECT * FROM pending_channels'),
+    ]);
+    const byID = new Map(channels.map((c) => [c.id, c]));
     const sourceStreams = allStreams.filter((s) => s.source_id === source.id);
-    const byIdentity = new Map<string, Row>();
+    const byIdentity = new Map<string, Row[]>();
     const retainedIDs = new Set(retainedSources.map((s) => s.id));
     const retainedByIdentity = new Map<string, Row[]>();
-    const streamIdentity = (stream: Row) =>
-      stream.url + '\n' + JSON.stringify(json<Row>(stream.attrs_json, {}).vlc_opts ?? []);
+    const lineGroup = (group: string | null, playback: string) =>
+      JSON.stringify([group?.trim() || null, playback]);
+    const addCandidate = (index: Map<string, Row[]>, stream: Row) => {
+      const payload = json<Row>(stream.attrs_json, {});
+      const key = lineGroup(
+        importedGroupName(stream, payload),
+        playbackIdentity(stream.url, payload),
+      );
+      const candidates = index.get(key) ?? [];
+      candidates.push(stream);
+      index.set(key, candidates);
+    };
     for (const stream of sourceStreams) {
-      byIdentity.set(streamIdentity(stream), stream);
+      addCandidate(byIdentity, stream);
     }
     // Only reclaim retained imports. Active feeds and manually added lines remain independent.
     for (const stream of allStreams) {
       if (!retainedIDs.has(stream.source_id)) continue;
-      const identity = streamIdentity(stream);
-      const candidates = retainedByIdentity.get(identity) ?? [];
-      candidates.push(stream);
-      retainedByIdentity.set(identity, candidates);
+      addCandidate(retainedByIdentity, stream);
     }
-    const pendingMap = new Map(pendingChannels.map((p) => [p.key, p]));
+    const pendingMap = new Map(
+      pendingChannels.map((p) => [catalogChannelIdentity(p.name, p.group_id), p]),
+    );
+    const keys = new Set(pendingChannels.map((p) => p.key));
+    const officialByKey = new Map(channels.map((c) => [c.key, c]));
     const pendingByID = new Map(pendingChannels.map((p) => [p.id, p]));
     let nextPending =
         Math.max(
@@ -364,7 +396,8 @@ export async function ingestSource(store: Store, source: Row, force = false): Pr
       updatedStreams: Row[] = [],
       reclaimedOwners = new Set<number>(),
       seen = new Set<number>(),
-      fingerprints = new Set<string>();
+      fingerprints = new Set<string>(),
+      storedFingerprints = new Set(allStreams.map((s) => s.fingerprint));
     const getGroup = (name: string | null) => {
       if (!name) return null;
       let group = groupMap.get(name);
@@ -375,6 +408,14 @@ export async function ingestSource(store: Store, source: Row, force = false): Pr
       }
       return group.id;
     };
+    const entryIdentity = (e: Entry) => lineGroup(e.group_title, playbackIdentity(e.url, e));
+    const entryNames = new Map<string, Set<string>>();
+    for (const e of entries) {
+      const identity = entryIdentity(e);
+      const names = entryNames.get(identity) ?? new Set<string>();
+      names.add(normalizeKey(e.name) || e.name);
+      entryNames.set(identity, names);
+    }
     for (const e of entries) {
       if (!e.url.includes('://') || /[\r\n]/.test(e.url)) {
         stats.invalid++;
@@ -384,23 +425,27 @@ export async function ingestSource(store: Store, source: Row, force = false): Pr
         stats.junk++;
         continue;
       }
-      const identity = e.url + '\n' + JSON.stringify(e.vlc_opts);
+      const norm = normalizeKey(e.name);
+      const inputName = norm || e.name;
+      const identityGroup = entryIdentity(e);
+      const identity = JSON.stringify([identityGroup, inputName]);
       if (fingerprints.has(identity)) continue;
       fingerprints.add(identity);
-      const norm = normalizeKey(e.name);
-      const namedChannel =
-        channelMap.get(norm) ?? nameMap.get(norm) ?? byID.get(aliasMap.get(norm) ?? -1);
-      let existing = byIdentity.get(identity);
-      if (!existing) {
-        const candidates = retainedByIdentity.get(identity) ?? [];
-        const matches = candidates.filter(
-          (s) => normalizeKey(s.raw_name ?? '') === norm || s.channel_id === namedChannel?.id,
+      const pick = (index: Map<string, Row[]>, retained = false) => {
+        const candidates = (index.get(identityGroup) ?? []).filter((s) => !seen.has(s.id));
+        const exact = candidates.filter(
+          (s) => (normalizeKey(s.raw_name) || s.raw_name) === inputName,
         );
-        const choices = matches.length ? matches : candidates;
-        if (choices.length > 1)
+        const choices = exact.length
+          ? exact
+          : entryNames.get(identityGroup)?.size === 1
+            ? candidates
+            : [];
+        if (retained && choices.length > 1)
           throw new Error(`线路“${e.name}”对应多条保留记录，请先核对频道关联，未导入任何更改`);
-        existing = choices[0];
-      }
+        return choices[0];
+      };
+      const existing = pick(byIdentity) ?? pick(retainedByIdentity, true);
       // Only previously approved line identities keep their official association.
       // Every unseen line, including exact names, must pass through review.
       const channel = existing?.channel_id ? byID.get(existing.channel_id) : null;
@@ -408,20 +453,34 @@ export async function ingestSource(store: Store, source: Row, force = false): Pr
         ? pendingByID.get(existing.pending_channel_id)
         : null;
       if (!channel && !pending) {
-        const key = norm || 'ch-' + (await sha256(e.name)).slice(0, 10);
-        pending = pendingMap.get(key);
+        const groupID = getGroup(e.group_title);
+        const name = cleanName(e.name);
+        const catalogIdentity = catalogChannelIdentity(name, groupID);
+        pending = pendingMap.get(catalogIdentity);
         if (!pending) {
+          const baseKey = groupedChannelKey(
+            normalizeKey(name) || 'ch-' + (await sha256(name)).slice(0, 10),
+            groupID,
+          );
+          const official = officialByKey.get(baseKey);
+          const key =
+            keys.has(baseKey) ||
+            (official &&
+              catalogChannelIdentity(official.name, official.group_id) !== catalogIdentity)
+              ? `${baseKey}:${randomToken(6)}`
+              : baseKey;
+          keys.add(key);
           pending = {
             id: nextPending++,
             key,
-            name: cleanName(e.name),
-            group_id: getGroup(e.group_title),
+            name,
+            group_id: groupID,
             region: inferRegion(e.name, e.group_title ?? ''),
             adult: Number(isAdult(e.name, e.group_title ?? '')),
             logo: e.attrs['tvg-logo'] || null,
             tvg_id: e.attrs['tvg-id'] || null,
           };
-          pendingMap.set(key, pending);
+          pendingMap.set(catalogIdentity, pending);
           pendingByID.set(pending.id, pending);
           newPending.push(pending);
           stats.channels_created++;
@@ -433,12 +492,15 @@ export async function ingestSource(store: Store, source: Row, force = false): Pr
         kodiprops: e.kodiprops,
         directives: e.directives,
       };
+      let fingerprint = existing?.fingerprint ?? (await sha256(identity)).slice(0, 40);
+      if (!existing && storedFingerprints.has(fingerprint)) fingerprint = randomToken(20);
+      storedFingerprints.add(fingerprint);
       const row: Row = {
         id: existing?.id ?? nextStream++,
         source_id: source.id,
         channel_id: channel?.id ?? null,
         pending_channel_id: pending?.id ?? null,
-        fingerprint: existing?.fingerprint ?? (await sha256(identity)).slice(0, 40),
+        fingerprint,
         url: e.url,
         raw_name: e.name,
         group_title_raw: e.group_title,

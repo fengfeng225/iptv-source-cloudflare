@@ -1,13 +1,116 @@
 import { Store, json } from './store';
 import type { Row } from './types';
 import { withCatalogLock } from './catalog-lock';
+import { catalogChannelIdentity, importedGroupName, playbackIdentity } from './ingest';
+import { randomToken } from './security';
 
 export const lineIdentity = (line: Row) =>
-  line.url + '\n' + JSON.stringify(json<Row>(line.attrs_json, {}).vlc_opts ?? []);
+  playbackIdentity(line.url, json<Row>(line.attrs_json, {}));
+
+export const rawGroupDiffers = (line: Row, groupName: string | null) =>
+  (line.source_origin !== 'manual' || line.source_format === 'retained') &&
+  importedGroupName(line) !== groupName;
+
+export async function splitChannelGroups(store: Store, id: number, pending: boolean) {
+  return withCatalogLock(store, async () => {
+    const table = pending ? 'pending_channels' : 'channels',
+      column = pending ? 'pending_channel_id' : 'channel_id',
+      channel = await store.one(
+        `SELECT c.*,g.name group_name FROM ${table} c LEFT JOIN groups g ON g.id=c.group_id WHERE c.id=?`,
+        [id],
+      );
+    if (!channel) throw new Error('频道已变化，请刷新后重试');
+    const lines = await store.all(
+      `SELECT s.*,src.origin source_origin,src.format source_format FROM streams s
+       JOIN sources src ON src.id=s.source_id WHERE s.${column}=? ORDER BY s.id`,
+      [id],
+    );
+    const byGroup = new Map<string | null, number[]>();
+    let moved = 0;
+    for (const line of lines) {
+      if (!rawGroupDiffers(line, channel.group_name)) continue;
+      const group = importedGroupName(line);
+      const candidates = byGroup.get(group) ?? [];
+      candidates.push(line.id);
+      byGroup.set(group, candidates);
+      moved++;
+    }
+    if (!moved || moved === lines.length)
+      throw new Error('需要保留至少一条当前分组的线路，才能拆分其他分组');
+
+    const catalog = await store.all(
+      `SELECT c.id,c.key,c.name,c.group_id,g.name group_name FROM ${table} c LEFT JOIN groups g ON g.id=c.group_id`,
+    );
+    const groups = new Map(
+      (await store.all('SELECT id,name FROM groups')).map((group) => [group.name, group.id]),
+    );
+    const statements: D1PreparedStatement[] = [];
+    for (const [group, ids] of byGroup) {
+      const groupID = group ? groups.get(group) : null;
+      const target = catalog.find(
+        (entry) =>
+          entry.group_name === group &&
+          catalogChannelIdentity(entry.name, entry.group_id) ===
+            catalogChannelIdentity(channel.name, groupID ?? null),
+      );
+      let targetSQL = '?',
+        targetParam: string | number = target?.id;
+      if (!target) {
+        if (group && groupID == null)
+          statements.push(
+            store.statement('INSERT INTO groups(name) VALUES(?) ON CONFLICT(name) DO NOTHING', [
+              group,
+            ]),
+          );
+        const key = `split-${randomToken(16)}`;
+        statements.push(
+          store.statement(
+            `INSERT INTO ${table}(key,name,group_id,logo,tvg_id,region,region_manual,adult,enabled,priority,notes${pending ? '' : ',auto_created,reviewed'})
+             VALUES(?,?,(SELECT id FROM groups WHERE name=?),?,?,?,?,?,?,?,?${pending ? '' : ',?,?'})`,
+            [
+              key,
+              channel.name,
+              group,
+              channel.logo,
+              channel.tvg_id,
+              channel.region,
+              channel.region_manual,
+              channel.adult,
+              channel.enabled,
+              channel.priority,
+              channel.notes,
+              ...(pending ? [] : [channel.auto_created, channel.reviewed]),
+            ],
+          ),
+        );
+        targetSQL = `(SELECT id FROM ${table} WHERE key=?)`;
+        targetParam = key;
+      }
+      const payload = JSON.stringify(ids);
+      if (!pending && target)
+        statements.push(
+          store.statement(
+            `UPDATE streams SET is_default=0 WHERE channel_id=? AND is_default=1
+             AND id IN (SELECT value FROM json_each(?))
+             AND EXISTS(SELECT 1 FROM streams WHERE channel_id=? AND is_default=1)`,
+            [id, payload, target.id],
+          ),
+        );
+      statements.push(
+        store.statement(
+          `UPDATE streams SET ${column}=${targetSQL} WHERE ${column}=? AND id IN (SELECT value FROM json_each(?))`,
+          [targetParam, id, payload],
+        ),
+      );
+    }
+    await store.write(statements);
+    return moved;
+  });
+}
 
 export function reviewSelection(values: unknown[], limit = 1000): number[] {
   if (!values.length || values.length > limit)
-    throw new Error(`请选择要删除的数据，单次最多 ${limit} 项`);
+    throw new Error(`请至少选择一项，单次最多 ${limit} 项`);
   const ids = values.map((value) => {
     const text = String(value ?? '');
     if (!/^[1-9]\d*$/.test(text) || !Number.isSafeInteger(Number(text)))
@@ -47,6 +150,18 @@ export async function deletePendingChannels(store: Store, ids: number[]) {
   });
 }
 
+export async function deleteAllPendingChannels(store: Store) {
+  return withCatalogLock(store, async () => {
+    const [streams, channels] = await store.write([
+      store.statement(
+        'DELETE FROM streams WHERE pending_channel_id IS NOT NULL AND channel_id IS NULL',
+      ),
+      store.statement('DELETE FROM pending_channels'),
+    ]);
+    return { channels: channels.meta.changes, streams: streams.meta.changes };
+  });
+}
+
 export async function deletePendingLines(store: Store, pendingID: number, ids: number[]) {
   reviewSelection([pendingID], 1);
   ids = reviewSelection(ids, 5000);
@@ -80,9 +195,13 @@ export async function deletePendingLines(store: Store, pendingID: number, ids: n
 
 export async function pendingRows(store: Store): Promise<Row[]> {
   return (
-    await store.all(`SELECT p.*,g.name group_name,count(s.id) stream_count
+    await store.all(`SELECT p.*,g.name group_name,count(s.id) stream_count,
+      count(CASE WHEN (src.origin!='manual' OR src.format='retained') AND
+        COALESCE(CASE WHEN json_valid(s.attrs_json) THEN NULLIF(trim(json_extract(s.attrs_json,'$.attrs."group-title"')),'') END,
+          NULLIF(trim(s.group_title_raw),'')) IS NOT g.name THEN 1 END) split_count
     FROM pending_channels p LEFT JOIN groups g ON g.id=p.group_id
-    LEFT JOIN streams s ON s.pending_channel_id=p.id GROUP BY p.id ORDER BY p.name,p.id`)
+    LEFT JOIN streams s ON s.pending_channel_id=p.id LEFT JOIN sources src ON src.id=s.source_id
+    GROUP BY p.id ORDER BY p.name,p.id`)
   ).map((p) => ({ ...p, group: p.group_name ? { name: p.group_name } : null }));
 }
 
@@ -143,12 +262,17 @@ export async function confirmPending(store: Store, ids: number[]) {
       [JSON.stringify(ids)],
     );
     if (rows.length !== ids.length) throw new Error('待确认数据已变化，请刷新后重试');
-    const official = await store.all('SELECT key,chno FROM channels');
+    const official = await store.all('SELECT key,name,group_id,chno FROM channels');
     const keys = new Set(official.map((ch) => ch.key));
+    const identities = new Set(official.map((ch) => catalogChannelIdentity(ch.name, ch.group_id)));
     const numbers = new Set(official.filter((ch) => ch.chno != null).map((ch) => ch.chno));
     for (const pending of rows) {
+      const identity = catalogChannelIdentity(pending.name, pending.group_id);
+      if (identities.has(identity))
+        throw new Error(`同一分组已有「${pending.name}」，请选择线路合并`);
       if (keys.has(pending.key))
-        throw new Error(`「${pending.name}」已存在于正式频道库，请选择线路合并`);
+        throw new Error(`「${pending.name}」的标识已被使用，请先处理标识冲突`);
+      identities.add(identity);
       if (pending.chno != null && numbers.has(pending.chno))
         throw new Error(`「${pending.name}」的台号已被占用，请先处理台号冲突`);
       if (pending.chno != null) numbers.add(pending.chno);

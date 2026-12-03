@@ -85,7 +85,7 @@ after(async () => {
   await mf?.dispose();
 });
 
-test('all unseen lines are staged, official-only suggestions and subscriptions remain unchanged', async () => {
+test('all unseen lines are staged, only exact names match the official catalog', async () => {
   assert.equal(err(await post('/_admin/sources/2/fetch', { force: '1' })), null);
   assert.equal(await scalar('SELECT count(*) n FROM channels'), 1);
   assert.equal(await scalar('SELECT count(*) n FROM pending_channels'), 2);
@@ -106,6 +106,13 @@ test('all unseen lines are staged, official-only suggestions and subscriptions r
   assert.equal(options.incoming.length, 3);
   assert.equal(options.existing.length, 1);
   assert.equal(options.incoming.filter((s: any) => s.duplicate).length, 1);
+  const nearName = await db
+    .prepare("UPDATE pending_channels SET name='CCTV-5' WHERE id=?")
+    .bind(pending)
+    .run();
+  assert.equal(nearName.meta.changes, 1);
+  assert.doesNotMatch(await (await request('/_admin/review')).text(), /data-target-id=/);
+  await db.prepare("UPDATE pending_channels SET name='CCTV5' WHERE id=?").bind(pending).run();
   const review = await (await request('/_admin/review')).text();
   assert.match(review, /data-target-id="1"/);
   assert.equal((review.match(/data-target-id=/g) ?? []).length, 1);
@@ -413,4 +420,82 @@ test('failed pending deletion rolls back line deletion and version changes', asy
   assert.equal(await scalar('SELECT count(*) n FROM streams WHERE pending_channel_id=300'), 1);
   assert.equal(await scalar("SELECT value n FROM app_settings WHERE key='db_version'"), version);
   await db.exec('DROP TRIGGER review_delete_rollback');
+});
+
+test('a legacy mixed group can be split and confirmed as two independent channels', async () => {
+  await db.exec(`INSERT INTO groups(id,name) VALUES(901,'分组甲'),(902,'分组乙');
+    INSERT INTO sources(id,name,origin) VALUES(901,'旧直播源','inline');
+    INSERT INTO pending_channels(id,key,name,group_id) VALUES(901,'split-cctv1','CCTV1',901);
+    INSERT INTO streams(id,source_id,pending_channel_id,fingerprint,url,raw_name,group_title_raw,attrs_json) VALUES(901,901,901,'split-a','https://example.com/group-a','CCTV1','分组甲','{}'),(902,901,901,'split-b','https://example.com/group-b','CCTV1','分组甲','{"attrs":{"group-title":"分组乙"}}');`);
+  assert.match(await (await request('/_admin/review')).text(), /按原始分组拆分/);
+  assert.equal(err(await post('/_admin/review/901/split-groups')), null);
+  const candidates = await rows("SELECT id FROM pending_channels WHERE name='CCTV1' ORDER BY id");
+  assert.equal(candidates.length, 2);
+  for (const { id } of candidates)
+    assert.equal(err(await post(`/_admin/review/${id}/confirm`)), null);
+  const associated = await rows(
+    'SELECT s.id,c.name,g.name group_name FROM streams s JOIN channels c ON c.id=s.channel_id JOIN groups g ON g.id=c.group_id WHERE s.id IN (901,902) ORDER BY s.id',
+  );
+  assert.deepEqual(
+    associated.map((line: any) => [line.id, line.name, line.group_name]),
+    [
+      [901, 'CCTV1', '分组甲'],
+      [902, 'CCTV1', '分组乙'],
+    ],
+  );
+});
+
+test('batch confirmation moves only selected channels and rejects a conflicting batch', async () => {
+  await db.exec(`INSERT INTO pending_channels(id,key,name) VALUES(1101,'selected-a','勾选甲'),(1102,'selected-b','勾选乙'),(1103,'selected-conflict','CCTV5');
+    INSERT INTO streams(source_id,pending_channel_id,fingerprint,url) VALUES(1,1101,'selected-a','https://example.com/selected-a'),(1,1102,'selected-b','https://example.com/selected-b');`);
+  const review = await (await request('/_admin/review?q=勾选')).text();
+  assert.match(review, /action="\/_admin\/review\/batch-confirm"/);
+  assert.match(review, /formaction="\/_admin\/review\/batch-delete"/);
+  assert.ok(err(await post('/_admin/review/batch-confirm')));
+  assert.ok(err(await post('/_admin/review/batch-confirm', { pending_ids: ['1101', '1103'] })));
+  assert.equal(
+    await scalar('SELECT count(*) n FROM pending_channels WHERE id IN (1101,1102,1103)'),
+    3,
+  );
+  const response = await post('/_admin/review/batch-confirm', {
+    pending_ids: ['1101', '1101'],
+    return_to: '/_admin/review?q=勾选',
+  });
+  assert.equal(err(response), null);
+  assert.equal(new URL(response.headers.get('location')!, origin).searchParams.get('q'), '勾选');
+  assert.equal(await scalar('SELECT count(*) n FROM pending_channels WHERE id IN (1102,1103)'), 2);
+  assert.equal(
+    await scalar(
+      "SELECT count(*) n FROM streams s JOIN channels c ON s.channel_id=c.id WHERE c.key='selected-a'",
+    ),
+    1,
+  );
+});
+
+test('delete all clears pending channels beyond the current filter and batch limit', async () => {
+  await db.exec(`WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<1001) INSERT INTO pending_channels(key,name) SELECT 'clear-'||i,'清空-'||i FROM seq;
+    INSERT INTO streams(source_id,pending_channel_id,fingerprint,url) SELECT 1,id,key,'https://example.com/'||key FROM pending_channels WHERE key LIKE 'clear-%';`);
+  const pendingCount = await scalar('SELECT count(*) n FROM pending_channels');
+  assert.ok(pendingCount > 1000);
+  const catalog = await rows('SELECT * FROM channels ORDER BY id');
+  const officialLines = await rows(
+    'SELECT * FROM streams WHERE pending_channel_id IS NULL ORDER BY id',
+  );
+  const review = await (await request('/_admin/review?q=does-not-match')).text();
+  assert.match(review, /action="\/_admin\/review\/delete-all"/);
+  const response = await post('/_admin/review/delete-all', {
+    return_to: '/_admin/review?q=does-not-match',
+  });
+  assert.equal(err(response), null);
+  assert.match(
+    new URL(response.headers.get('location')!, origin).searchParams.get('msg')!,
+    new RegExp(`已永久删除 ${pendingCount} 个待确认频道`),
+  );
+  assert.equal(await scalar('SELECT count(*) n FROM pending_channels'), 0);
+  assert.deepEqual(await rows('SELECT * FROM channels ORDER BY id'), catalog);
+  assert.deepEqual(await rows('SELECT * FROM streams ORDER BY id'), officialLines);
+  assert.doesNotMatch(
+    await (await request('/_admin/review')).text(),
+    /action="\/_admin\/review\/delete-all"/,
+  );
 });

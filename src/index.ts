@@ -3,7 +3,7 @@ import { bodyLimit } from 'hono/body-limit';
 import type { Env, Variables, Row } from './types';
 import { Store, int, now, json } from './store';
 import { admin } from './admin';
-import { currentUser, equal, sha256, safeReturn } from './security';
+import { currentUser, equal, sha256, safeReturn, sign } from './security';
 import {
   clientIP,
   ipVersion,
@@ -13,8 +13,8 @@ import {
   checkIP,
   parseWhitelist,
 } from './network';
-import { normalizePath, renderPlaylist, configFor } from './playlist';
-import { ingestSource } from './ingest';
+import { normalizePath, renderPlaylist, configFor, contentAllowed, loadRows } from './playlist';
+import { declaredUserAgent, ingestSource, publicFetch, publicURL } from './ingest';
 import { playProxy } from './proxy';
 
 export const app = new Hono<{ Bindings: Env; Variables: Variables }>();
@@ -140,6 +140,81 @@ admin.get('/_admin/play/proxy', playProxy);
 app.route('/', admin);
 app.get('/', (c) => c.redirect('/_admin', 302));
 
+const playbackSignature = (sub: Row, stream: Row, secret: string) =>
+  sign(
+    JSON.stringify([
+      'playback',
+      sub.id,
+      sub.profile_id,
+      sub.access_token,
+      stream.id,
+      stream.fingerprint,
+    ]),
+    secret,
+  );
+
+function playbackSource(stream: Row): { url: URL; ua: string } | null {
+  const ua = declaredUserAgent(json<Row>(stream.attrs_json, {}));
+  if (!ua || stream.network === 'iptv') return null;
+  try {
+    return { url: publicURL(stream.url), ua };
+  } catch {
+    return null;
+  }
+}
+
+app.on(['GET', 'HEAD'], '/_play/:subscription/:stream/:file', async (c) => {
+  c.header('Cache-Control', 'no-store');
+  const secret = c.env.SESSION_SECRET,
+    signature = c.req.query('sig') ?? '',
+    subscriptionID = int(c.req.param('subscription')),
+    streamID = int(c.req.param('stream'));
+  if (!secret || secret.length < 32 || !/^[a-f0-9]{64}$/.test(signature))
+    return c.text('not found', 404);
+  const store = c.get('store'),
+    sub = await store.one(
+      'SELECT s.* FROM subscriptions s JOIN profiles p ON p.id=s.profile_id WHERE s.id=? AND s.enabled=1 AND p.enabled=1',
+      [subscriptionID],
+    ),
+    row = (await loadRows(store, streamID))[0];
+  if (!sub || !row) return c.text('not found', 404);
+  const { stream, channel } = row;
+  if (!equal(signature, await playbackSignature(sub, stream, secret)))
+    return c.text('forbidden', 403);
+  const source = playbackSource(stream);
+  if (!source) return c.text('not found', 404);
+  const settings = await store.settings();
+  if (!checkIP(settings.playlist_ip_whitelist ?? '', clientIP(c.req.raw)).allowed)
+    return c.text('forbidden', 403);
+  const [profile, overrides] = await Promise.all([
+    store.one('SELECT * FROM profiles WHERE id=? AND enabled=1', [sub.profile_id]),
+    store.all('SELECT channel_id,include FROM profile_channels WHERE profile_id=?', [
+      sub.profile_id,
+    ]),
+  ]);
+  if (!profile) return c.text('not found', 404);
+  const explicit = overrides.some((r) => r.channel_id === channel.id && r.include === 1),
+    excluded = new Set<number>(overrides.filter((r) => r.include === 0).map((r) => r.channel_id));
+  if (
+    (!explicit && overrides.some((r) => r.include === 1)) ||
+    contentAllowed(stream, channel, configFor(profile), explicit, excluded) !== 'ok'
+  )
+    return c.text('forbidden', 403);
+  let target = source.url.href;
+  try {
+    const upstream = await publicFetch(
+      target,
+      { 'User-Agent': source.ua, 'Cache-Control': 'no-cache' },
+      AbortSignal.timeout(8000),
+    );
+    if (upstream.ok && upstream.url) target = publicURL(upstream.url).href;
+    await upstream.body?.cancel();
+  } catch {
+    // Let the player try the original address if the Worker cannot resolve it.
+  }
+  return c.redirect(target, 302);
+});
+
 app.on(['GET', 'HEAD'], '/*', async (c) => {
   const store = c.get('store'),
     path = normalizePath(c.req.path);
@@ -189,20 +264,16 @@ app.on(['GET', 'HEAD'], '/*', async (c) => {
       headers: { 'Cache-Control': 'no-store' },
     });
   }
-  const resolved = await resolveViewer(
-    store,
-    sub,
-    c.req.raw,
-    undefined,
-    new URL(c.req.url).searchParams,
-  );
+  const requestURL = new URL(c.req.url);
+  const resolved = await resolveViewer(store, sub, c.req.raw, undefined, requestURL.searchParams);
   const profile = await store.one('SELECT * FROM profiles WHERE id=?', [sub.profile_id]);
   if (!profile) return c.text('not found', 404);
   sub.profile = profile;
+  const secret = c.env.SESSION_SECRET;
   const ttl = Math.max(0, Math.min(86400, int(sub.cache_ttl ?? profile.cache_ttl, 30))),
     signature = JSON.stringify({ ...resolved.viewer, id: null, name: null, label: null });
   const cacheKey = new Request(
-    `https://iptv-cache.invalid/${await sha256(`channel-number-v2|${sub.id}|${settings.db_version ?? 1}|${signature}`)}`,
+    `https://iptv-cache.invalid/${await sha256(JSON.stringify(['playback-v1', sub.id, settings.db_version ?? 1, signature, requestURL.origin, secret ? await sha256(secret) : '']))}`,
   );
   const cached = ttl > 0 ? await caches.default.match(cacheKey) : null;
   let text: string, etag: string;
@@ -210,7 +281,14 @@ app.on(['GET', 'HEAD'], '/*', async (c) => {
     text = await cached.text();
     etag = cached.headers.get('etag')!;
   } else {
-    const result = await renderPlaylist(store, sub, resolved.viewer);
+    const result = await renderPlaylist(store, sub, resolved.viewer, false, async (stream) => {
+      const source = secret?.length >= 32 ? playbackSource(stream) : null;
+      if (!source) return stream.url;
+      const extension = /\.(m3u8?|ts|mp4|flv)$/i.exec(source.url.pathname)?.[0] ?? '.m3u8';
+      const url = new URL(`/_play/${sub.id}/${stream.id}/live${extension}`, requestURL.origin);
+      url.searchParams.set('sig', await playbackSignature(sub, stream, secret));
+      return url.href;
+    });
     text = result.text;
     etag = `"${result.etag}"`;
     if (ttl > 0)

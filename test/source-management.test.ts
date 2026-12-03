@@ -70,7 +70,11 @@ test('deleting feeds retains their streams, subscription output and independent 
     const before = await playlist();
     const beforeText = await before.text();
     const etag = before.headers.get('etag')!;
-    assert.match(beforeText, /example.com\/a.m3u8/);
+    const playback = beforeText.split('\n').find((line) => line.includes('/_play/1/1/live.m3u8?'));
+    assert.ok(playback, 'a declared UA gets a playback entry');
+    const playbackURL = new URL(playback);
+    assert.match(playbackURL.searchParams.get('sig') ?? '', /^[a-f0-9]{64}$/);
+    assert.equal(playbackURL.searchParams.has('token'), false);
     assert.match(beforeText, /example.com\/b.m3u8/);
     assert.doesNotMatch(beforeText, /disabled.m3u8/);
     const channels = (await db.prepare('SELECT * FROM channels ORDER BY id').all()).results;
@@ -178,7 +182,11 @@ test('deleting feeds retains their streams, subscription output and independent 
       await db.prepare('SELECT count(*) n FROM streams WHERE channel_id=1').first('n'),
       0,
     );
-    assert.doesNotMatch(await (await playlist()).text(), /example.com\/a.m3u8/);
+    assert.doesNotMatch(await (await playlist()).text(), /\/_play\/1\/1\/live\.m3u8/);
+    assert.equal(
+      await request(playbackURL.pathname + playbackURL.search).then((r) => r.status),
+      404,
+    );
     await db.exec(
       "INSERT INTO sources(id,name,origin) VALUES(50,'rollback-source','url'); INSERT INTO streams(source_id,channel_id,fingerprint,url) VALUES(50,2,'rollback-stream','https://example.com/rollback.m3u8');",
     );

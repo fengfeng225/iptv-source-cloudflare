@@ -10,6 +10,7 @@
     {% if channel.adult %}<span class="badge bad">成人</span>{% endif %}
     {% if channel.auto_created and not channel.reviewed %}<span class="badge warn">待确认</span>{% endif %}
     {% if not channel.enabled %}<span class="badge off">已停用</span>{% endif %}
+    {% if can_split_groups %}<form method="post" action="/_admin/channels/{{ channel.id }}/split-groups" data-confirm="将其他原始分组的线路移到各自分组的同名频道？现有台号和内容视图的手选关联保留在当前频道。"><button class="btn small" type="submit">按原始分组拆分</button></form>{% endif %}
     <a class="btn small" href="/_admin/channels">返回列表</a>
   </div>
 </div>

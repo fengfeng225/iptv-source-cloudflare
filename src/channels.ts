@@ -1,9 +1,23 @@
 import constants from './constants.json';
-import { normalizeKey } from './ingest';
+import { catalogChannelIdentity, groupedChannelKey, normalizeKey } from './ingest';
 import { sha256 } from './security';
 import { Store } from './store';
 
 export class ChannelInputError extends Error {}
+
+export async function findChannelInGroup(
+  store: Store,
+  name: string,
+  groupID: number | null,
+  id = -1,
+) {
+  const channels = await store.all('SELECT * FROM channels WHERE group_id IS ? AND id!=?', [
+    groupID,
+    id,
+  ]);
+  const identity = catalogChannelIdentity(name, groupID);
+  return channels.find((channel) => catalogChannelIdentity(channel.name, groupID) === identity);
+}
 
 export async function channelNumber(
   store: Store,
@@ -58,9 +72,18 @@ export async function createManualChannel(store: Store, form: FormData) {
   const logo = text('logo');
   if (logo && !/^https?:\/\/[^\s]+$/i.test(logo))
     throw new ChannelInputError('台标需为完整的 HTTP 或 HTTPS 地址。');
-  const key = normalizeKey(name).slice(0, 128) || `manual-${crypto.randomUUID()}`;
-  if (await store.one('SELECT id FROM channels WHERE key=? OR name=?', [key, name]))
-    throw new ChannelInputError('该频道已存在，请打开现有频道添加线路。');
+  const currentGroup = group
+    ? await store.one('SELECT id FROM groups WHERE name=?', [group])
+    : null;
+  if ((!group || currentGroup) && (await findChannelInGroup(store, name, currentGroup?.id ?? null)))
+    throw new ChannelInputError('同一分组已有该频道，请打开现有频道添加线路。');
+  const baseKey = normalizeKey(name).slice(0, 128);
+  let key =
+    baseKey && (!group || currentGroup)
+      ? groupedChannelKey(baseKey, currentGroup?.id ?? null)
+      : `manual-${crypto.randomUUID()}`;
+  if (await store.one('SELECT id FROM channels WHERE key=?', [key]))
+    key = `manual-${crypto.randomUUID()}`;
   const adult = form.has('adult') ? 1 : 0;
   const statements: D1PreparedStatement[] = [];
   if (group)

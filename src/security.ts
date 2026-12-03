@@ -45,7 +45,7 @@ export async function verifyPassword(password: string, encoded: string): Promise
   // Existing local hashes remain valid; Web Crypto performs PBKDF2 asynchronously.
   return equal(await hashPassword(password, salt, iterations), encoded);
 }
-async function sign(value: string, secret: string) {
+export async function sign(value: string, secret: string) {
   const key = await crypto.subtle.importKey(
     'raw',
     encoder.encode(secret),
