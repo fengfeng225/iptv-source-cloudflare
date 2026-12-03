@@ -304,7 +304,7 @@ async function loadReviewMerge(modal, targetID) {
     if (requestID !== reviewMergeRequest) return;
     if (!response.ok || data.error || data.detail) throw new Error(data.error || data.detail || "线路加载失败");
     targetSelect.replaceChildren(new Option("请选择正式频道", ""));
-    for (const channel of data.targets) targetSelect.add(new Option(`${channel.chno == null ? "未设台号" : "台号 " + channel.chno} · ${channel.name}`, channel.id));
+    for (const channel of data.targets) targetSelect.add(new Option(`${channel.chno == null ? "未设台号" : "台号 " + channel.chno} · ${channel.name} · ${channel.group_name ?? "未分组"}`, channel.id));
     targetSelect.value = data.target ? String(data.target.id) : "";
     targetSelect.disabled = deleting;
     modal.querySelector("#review-merge-subtitle").textContent = `待确认：${data.pending.name}。${deleting ? "勾选不需要的线路后删除。" : "请选择要并入正式频道的线路。"}`;
