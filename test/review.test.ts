@@ -499,3 +499,54 @@ test('delete all clears pending channels beyond the current filter and batch lim
     /action="\/_admin\/review\/delete-all"/,
   );
 });
+
+test('both channel lists filter by stream source and keep it when paging', async () => {
+  await db.exec(`INSERT INTO sources(id,name,origin) VALUES(1401,'筛选源甲','inline'),(1402,'筛选源乙','inline');
+    INSERT INTO groups(id,name) VALUES(1401,'筛选分组甲'),(1402,'筛选分组乙');`);
+  for (const { route, table, column, checkbox } of [
+    { route: 'channels', table: 'channels', column: 'channel_id', checkbox: 'channel_ids' },
+    {
+      route: 'review',
+      table: 'pending_channels',
+      column: 'pending_channel_id',
+      checkbox: 'pending_ids',
+    },
+  ]) {
+    await db.exec(`WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<21) INSERT INTO ${table}(id,key,name,group_id) SELECT 1400+i,'source-filter-'||i,printf('筛选目标 %02d',i),1401 FROM seq;
+      INSERT INTO ${table}(id,key,name,group_id) VALUES(1422,'other-group','筛选目标其他分组',1402),(1423,'other-source','筛选目标其他来源',1401),(1424,'other-name','无关名称',1401);
+      INSERT INTO streams(source_id,${column},fingerprint,url) SELECT 1401,id,'${route}-'||id,'https://example.com/'||id FROM ${table} WHERE id BETWEEN 1401 AND 1424 AND id!=1423;
+      INSERT INTO streams(source_id,${column},fingerprint,url) VALUES(1402,1401,'${route}-shared','https://example.com/shared'),(1402,1423,'${route}-other','https://example.com/other');`);
+    const query = new URLSearchParams({
+      q: '筛选目标',
+      group_id: '1401',
+      source_id: '1401',
+      per_page: '20',
+    });
+    const path = `/_admin/${route}`;
+    const selectedIds = (html: string) =>
+      [...html.matchAll(new RegExp(`name="${checkbox}" value="(\\d+)"`, 'g'))].map((m) =>
+        Number(m[1]),
+      );
+    const first = await request(`${path}?${query}`);
+    assert.equal(first.status, 200);
+    const list = await first.text();
+    assert.deepEqual(
+      selectedIds(list),
+      Array.from({ length: 20 }, (_, i) => 1401 + i),
+    );
+    assert.match(list, /name="source_id"/);
+    assert.match(list, /<option value="1401" selected>筛选源甲<\/option>/);
+    assert.match(list, /name="source_id" value="1401"/);
+    assert.match(list, new RegExp(`href="${path}\\?per_page=20">清除`));
+    const next = list.match(/href="([^"]+)" aria-label="下一页"/)?.[1];
+    assert.ok(next);
+    const nextPage = new URL(next.replaceAll('&amp;', '&'), origin + path);
+    assert.equal(nextPage.searchParams.get('source_id'), '1401');
+    assert.deepEqual(
+      selectedIds(await (await request(nextPage.pathname + nextPage.search)).text()),
+      [1421],
+    );
+    query.set('source_id', '1402');
+    assert.deepEqual(selectedIds(await (await request(`${path}?${query}`)).text()), [1401, 1423]);
+  }
+});
