@@ -115,7 +115,7 @@ test('invalid or duplicate manual channels preserve form values without partial 
     .first();
   for (const fields of [
     { name: '   ' },
-    { name: '手动空频道 HD' },
+    { name: '手动空频道 HD', group_name: '' },
     { name: '无效台号', chno: '2.5' },
     { name: '无效地址', url: 'javascript://alert(1)' },
     { name: '无效网络', network: 'bad' },
@@ -124,8 +124,8 @@ test('invalid or duplicate manual channels preserve form values without partial 
     { name: '<保留输入>', logo: 'data:image/svg+xml,test' },
   ]) {
     const response = await post('/_admin/channels/add', {
-      ...fields,
       group_name: '不应创建的分组',
+      ...fields,
     });
     assert.equal(response.status, 400, JSON.stringify(fields));
     const html = await response.text();

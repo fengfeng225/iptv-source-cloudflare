@@ -101,9 +101,9 @@ test('reimporting deleted feeds reuses line IDs and preserves manual channel and
     let sourceID = await add(playlist());
     await ingest(sourceID);
     assert.equal(await scalar('SELECT count(*) n FROM channels'), 0);
-    assert.equal(await scalar('SELECT count(*) n FROM pending_channels'), 2);
+    assert.equal(await scalar('SELECT count(*) n FROM pending_channels'), 3);
     await post('/_admin/review/confirm-all');
-    assert.equal(await scalar('SELECT count(*) n FROM channels'), 2);
+    assert.equal(await scalar('SELECT count(*) n FROM channels'), 3);
     assert.equal(
       await scalar('SELECT count(*) n FROM streams'),
       3,
@@ -235,7 +235,7 @@ test('reimporting deleted feeds reuses line IDs and preserves manual channel and
     );
     await db
       .prepare(
-        'INSERT INTO streams(source_id,channel_id,fingerprint,url,raw_name,attrs_json) VALUES(200,?,?,?,?,?)',
+        'INSERT INTO streams(source_id,channel_id,fingerprint,url,raw_name,attrs_json,group_title_raw) VALUES(200,?,?,?,?,?,?)',
       )
       .bind(
         channelID,
@@ -243,6 +243,7 @@ test('reimporting deleted feeds reuses line IDs and preserves manual channel and
         originalStreams[0].url,
         '完全不同的上游名称',
         originalStreams[0].attrs_json,
+        originalStreams[0].group_title_raw,
       )
       .run();
     const beforeAmbiguity = await rows('SELECT * FROM streams ORDER BY id');
