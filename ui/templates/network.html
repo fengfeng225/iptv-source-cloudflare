@@ -2,7 +2,7 @@
 {% block title %}访问者识别 · IPTV 管理{% endblock %}
 {% block content %}
 <div class="page-head"><div><div class="eyebrow">NETWORK INTELLIGENCE</div><h1>让合适的线路，找到合适的屏幕</h1><p class="page-description">识别访问 IP 的运营商、地区与地址类型，查看订阅实际会输出哪些频道。</p></div><a class="btn" href="/_admin/subscriptions">管理订阅 {{ icon('arrow', 16) }}</a></div>
-<div class="network-summary"><div>{{ icon('globe', 24) }}<strong>公网归属</strong><span>运营商与省级地区</span></div><div>{{ icon('signal', 24) }}<strong>地址类型</strong><span>按实际请求识别 IPv4 / IPv6</span></div><div>{{ icon('shield', 24) }}<strong>保守过滤</strong><span>未知能力不默认放行</span></div></div>
+<div class="network-summary"><div>{{ icon('globe', 24) }}<strong>公网归属</strong><span>运营商与省级地区</span></div><div>{{ icon('signal', 24) }}<strong>地址类型</strong><span>按实际请求识别 IPv4 / IPv6</span></div><div>{{ icon('shield', 24) }}<strong>线路筛选</strong><span>IPv6 请求同时保留 IPv4 线路</span></div></div>
 <section class="panel">
   <div class="panel-head"><div><h2>网络诊断</h2><p class="muted small">当前访问 IP：<span class="mono">{{ request_ip or '未知' }}</span>。留空可测试当前连接。</p></div><span class="badge {{ 'ok' if lookup_enabled else '' }}">在线查询{{ '已开启' if lookup_enabled else '已关闭' }}</span></div>
   <form method="get" class="form-row network-form">
@@ -35,6 +35,6 @@
     <button class="btn primary" type="submit">保存识别设置</button>
   </form>
 </section>
-<section class="panel"><div class="panel-head"><h2>自动识别的边界</h2></div><ol class="steps"><li><strong>订阅选择「自动识别」</strong><p>绑定固定网络环境的订阅继续使用指定配置。自动识别不再套用默认环境。</p></li><li><strong>请求只能证明当前使用的协议</strong><p>IPv4 请求不代表设备没有 IPv6，反之亦然。确认双栈后，可通过网段绑定或固定环境放行两类线路。</p></li><li><strong>IP 归属不能证明专网可达</strong><p>自动识别默认排除 IPTV 专网；需通过环境档案明确配置。VPN、代理和移动网络可能影响归属准确性。</p></li><li><strong>真实 IP 由 Cloudflare 提供</strong><p>云端只信任平台注入的客户端信息，不接受访问者自行提交的运营商、地区或 X-Forwarded-For。</p></li></ol><a href="/_admin/viewers" class="text-link">配置网络环境 {{ icon('arrow', 16) }}</a></section>
+<section class="panel"><div class="panel-head"><h2>自动识别的边界</h2></div><ol class="steps"><li><strong>订阅选择「自动识别」</strong><p>绑定固定网络环境的订阅继续使用指定配置。自动识别不再套用默认环境。</p></li><li><strong>请求协议不能完整判断网络能力</strong><p>IPv6 请求同时保留 IPv4 和 IPv6 线路，避免误过滤双栈设备；IPv4 请求不自动放行 IPv6 线路。需精确指定时，使用网段绑定或固定环境。</p></li><li><strong>IP 归属不能证明专网可达</strong><p>自动识别默认排除 IPTV 专网；需通过环境档案明确配置。VPN、代理和移动网络可能影响归属准确性。</p></li><li><strong>真实 IP 由 Cloudflare 提供</strong><p>云端只信任平台注入的客户端信息，不接受访问者自行提交的运营商、地区或 X-Forwarded-For。</p></li></ol><a href="/_admin/viewers" class="text-link">配置网络环境 {{ icon('arrow', 16) }}</a></section>
 </div>
 {% endblock %}

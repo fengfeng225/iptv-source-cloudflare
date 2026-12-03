@@ -39,7 +39,10 @@ export function epgURLs(value: unknown): string[] {
   ];
 }
 export const configFor = (profile: Row): Row => {
-  const config: Row = { ...constants.DEFAULT_PROFILE_CONFIG, ...json<Row>(profile.config_json, {}) };
+  const config: Row = {
+    ...constants.DEFAULT_PROFILE_CONFIG,
+    ...json<Row>(profile.config_json, {}),
+  };
   config.epg_url = epgURLs(config.epg_url).join(',') || null;
   return config;
 };

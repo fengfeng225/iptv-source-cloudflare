@@ -493,7 +493,10 @@ test('profile group order preserves selected order and EPG supports multiple add
     });
     const cleared = await db.prepare('SELECT * FROM profiles WHERE id=9300').first();
     assert.deepEqual(JSON.parse(cleared.config_json).group_order, []);
-    assert.doesNotMatch((await renderPlaylist(store, { profile: cleared }, viewer)).text, /x-tvg-url/);
+    assert.doesNotMatch(
+      (await renderPlaylist(store, { profile: cleared }, viewer)).text,
+      /x-tvg-url/,
+    );
   } finally {
     await db.exec(
       'DELETE FROM profiles WHERE id=9300; DELETE FROM channels WHERE id>=9300; DELETE FROM groups WHERE id>=9300;',
