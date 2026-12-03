@@ -22,8 +22,12 @@
         {% for g in groups %}<option value="{{ g.id }}" {{ 'selected' if group_id|string == g.id|string }}>{{ g.name }}</option>{% endfor %}
       </select>
     </label>
+    <label>直播源<select name="source_id">
+      <option value="">全部直播源</option>
+      {% for s in sources %}<option value="{{ s.id }}" {{ 'selected' if source_id|string == s.id|string }}>{{ s.name }}</option>{% endfor %}
+    </select></label>
     <button class="btn" type="submit">筛选</button>
-    {% if q or group_id %}<a class="btn" href="/_admin/channels?per_page={{ per_page }}">清除</a>{% endif %}
+    {% if q or group_id or source_id %}<a class="btn" href="/_admin/channels?per_page={{ per_page }}">清除</a>{% endif %}
   </form>
 </section>
 

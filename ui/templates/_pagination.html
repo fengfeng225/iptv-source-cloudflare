@@ -12,6 +12,7 @@
   <form class="pagination-form" method="get" action="{{ list_path }}">
     {% if q %}<input type="hidden" name="q" value="{{ q }}">{% endif %}
     {% if group_id %}<input type="hidden" name="group_id" value="{{ group_id }}">{% endif %}
+    {% if source_id %}<input type="hidden" name="source_id" value="{{ source_id }}">{% endif %}
     <label>每页
       <select name="per_page" data-page-size>
         {% for size in page_sizes %}<option value="{{ size }}" {{ 'selected' if per_page == size }}>{{ size }} 条</option>{% endfor %}

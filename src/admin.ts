@@ -73,7 +73,7 @@ function pagination(c: C, total: number, defaultSize: number) {
     pages = Math.max(1, Math.ceil(total / perPage)),
     pageNo = Math.min(pages, Math.max(1, int(c.req.query('page'), 1)));
   const params = new URLSearchParams();
-  for (const key of ['q', 'group_id']) {
+  for (const key of ['q', 'group_id', 'source_id']) {
     const value = c.req.query(key);
     if (value) params.set(key, value);
   }
@@ -109,6 +109,11 @@ function pagination(c: C, total: number, defaultSize: number) {
 async function usedGroups(store: Store, table: 'channels' | 'pending_channels' = 'channels') {
   return store.all(
     `SELECT g.* FROM groups g WHERE EXISTS(SELECT 1 FROM ${table} c WHERE c.group_id=g.id) ORDER BY g.sort_order,g.name`,
+  );
+}
+async function usedSources(store: Store, column: 'channel_id' | 'pending_channel_id') {
+  return store.all(
+    `SELECT src.id,src.name FROM sources src WHERE EXISTS(SELECT 1 FROM streams s WHERE s.source_id=src.id AND s.${column} IS NOT NULL) ORDER BY src.name,src.id`,
   );
 }
 const reviewReturn = (f: FormData) => {
@@ -349,6 +354,7 @@ admin.get('/_admin/channels', async (c) => {
   const store = c.get('store'),
     q = c.req.query('q') ?? '',
     group = c.req.query('group_id') ?? '',
+    source = c.req.query('source_id') ?? '',
     review = bool(c.req.query('review'));
   const where: string[] = [],
     args: unknown[] = [];
@@ -359,6 +365,12 @@ admin.get('/_admin/channels', async (c) => {
   if (group) {
     where.push('c.group_id=?');
     args.push(int(group));
+  }
+  if (source) {
+    where.push(
+      'EXISTS(SELECT 1 FROM streams line WHERE line.channel_id=c.id AND line.source_id=?)',
+    );
+    args.push(int(source));
   }
   if (review) return c.redirect('/_admin/review', 302);
   const clause = where.length ? ' WHERE ' + where.join(' AND ') : '',
@@ -371,9 +383,11 @@ admin.get('/_admin/channels', async (c) => {
   return page(c, 'channels.html', {
     rows: rows.map((r) => [r, r.group_name ? { name: r.group_name } : null, r.stream_count]),
     groups: await usedGroups(store),
+    sources: await usedSources(store, 'channel_id'),
     ...paging,
     q,
     group_id: group,
+    source_id: source,
     review,
   });
 });
@@ -667,9 +681,10 @@ admin.get('/_admin/review', async (c) => {
   const store = c.get('store'),
     q = (c.req.query('q') ?? '').trim(),
     group = c.req.query('group_id') ?? '',
+    source = c.req.query('source_id') ?? '',
     channels = await channelRows(store),
-    allPending = await pendingRows(store),
-    pending = allPending.filter(
+    sourcePending = await pendingRows(store, source ? int(source) : undefined),
+    pending = sourcePending.filter(
       (ch) =>
         (!q || (ch.name + ' ' + ch.key).toLowerCase().includes(q.toLowerCase())) &&
         (!group || ch.group_id === int(group)),
@@ -681,10 +696,14 @@ admin.get('/_admin/review', async (c) => {
   return page(c, 'review.html', {
     rows,
     ...paging,
-    pending_count: allPending.length,
+    pending_count: source
+      ? Number(await store.scalar('SELECT count(*) FROM pending_channels'))
+      : sourcePending.length,
     q,
     group_id: group,
+    source_id: source,
     groups: await usedGroups(store, 'pending_channels'),
+    sources: await usedSources(store, 'pending_channel_id'),
   });
 });
 admin.get('/_admin/review/:id/merge-options', async (c) => {

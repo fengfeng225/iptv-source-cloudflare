@@ -193,15 +193,22 @@ export async function deletePendingLines(store: Store, pendingID: number, ids: n
   });
 }
 
-export async function pendingRows(store: Store): Promise<Row[]> {
+export async function pendingRows(store: Store, sourceID?: number): Promise<Row[]> {
+  const filter =
+    sourceID === undefined
+      ? ''
+      : 'WHERE EXISTS(SELECT 1 FROM streams line WHERE line.pending_channel_id=p.id AND line.source_id=?)';
   return (
-    await store.all(`SELECT p.*,g.name group_name,count(s.id) stream_count,
+    await store.all(
+      `SELECT p.*,g.name group_name,count(s.id) stream_count,
       count(CASE WHEN (src.origin!='manual' OR src.format='retained') AND
         COALESCE(CASE WHEN json_valid(s.attrs_json) THEN NULLIF(trim(json_extract(s.attrs_json,'$.attrs."group-title"')),'') END,
           NULLIF(trim(s.group_title_raw),'')) IS NOT g.name THEN 1 END) split_count
     FROM pending_channels p LEFT JOIN groups g ON g.id=p.group_id
     LEFT JOIN streams s ON s.pending_channel_id=p.id LEFT JOIN sources src ON src.id=s.source_id
-    GROUP BY p.id ORDER BY p.name,p.id`)
+    ${filter} GROUP BY p.id ORDER BY p.name,p.id`,
+      sourceID === undefined ? [] : [sourceID],
+    )
   ).map((p) => ({ ...p, group: p.group_name ? { name: p.group_name } : null }));
 }
 
