@@ -24,6 +24,7 @@ export const reasonLabels: Record<string, string> = {
   network: '网络类型不符合',
   carrier: '运营商不符合',
   region: '区域不符合',
+  source: '来源不符合',
   no_stream: '无可用线路',
   limit: '超出数量限制',
 };
@@ -57,6 +58,8 @@ export function contentAllowed(
   explicit: boolean,
   exclude: Set<number>,
 ): string {
+  if (config.include_source_ids?.length && !config.include_source_ids.includes(stream.source_id))
+    return 'source';
   if (exclude.has(channel.id)) return 'excluded';
   const adult = !!(stream.adult || channel.adult);
   if (config.only_adult && !adult) return 'adult_only';

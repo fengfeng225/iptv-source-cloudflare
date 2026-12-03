@@ -152,6 +152,7 @@
     "mobile": ["移动", "mobile", "cmcc", "咪咕", "migu"]
   },
   "DEFAULT_PROFILE_CONFIG": {
+    "include_source_ids": [],
     "include_groups": [],
     "exclude_groups": [],
     "include_channel_keys": [],

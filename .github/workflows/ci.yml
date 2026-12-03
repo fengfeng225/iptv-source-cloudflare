@@ -2,8 +2,9 @@ name: Check source-free Workers application
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'fix/**']
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read

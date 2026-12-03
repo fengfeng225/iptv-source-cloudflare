@@ -6,13 +6,27 @@
     <p class="muted small">新解析的线路先进入待确认区，确认后才加入正式频道库并用于订阅。</p></div>
   <div class="actions"><a class="btn small" href="/_admin/channels">正式频道库</a>
     {% if (rows|length) %}<form method="post" action="/_admin/review/confirm-all" data-confirm="将全部待确认频道作为新频道加入正式库？遇到重复标识或台号会停止，请先处理相似频道。">
+      <input type="hidden" name="return_to" value="{{ return_to }}">
       <button class="btn small" type="submit">全部确认为新频道</button></form>{% endif %}
   </div>
 </div>
 <section class="panel">
+  <form method="get" class="form-row">
+    <input type="hidden" name="per_page" value="{{ per_page }}">
+    <label style="flex:1">搜索<input name="q" value="{{ q }}" placeholder="频道名或 key"></label>
+    <label>分组<select name="group_id">
+      <option value="">全部分组</option>
+      {% for g in groups %}<option value="{{ g.id }}" {{ 'selected' if group_id|string == g.id|string }}>{{ g.name }}</option>{% endfor %}
+    </select></label>
+    <button class="btn" type="submit">筛选</button>
+    {% if q or group_id %}<a class="btn" href="/_admin/review?per_page={{ per_page }}">清除</a>{% endif %}
+  </form>
+</section>
+<section class="panel">
   {% if (rows|length) %}
   <form id="review-batch-form" class="bulk-bar" method="post" action="/_admin/review/batch-delete" data-confirm="永久删除选中的待确认频道及其全部待确认线路？此操作无法恢复，正式频道不受影响。">
     <input type="hidden" name="page" value="{{ page }}">
+    <input type="hidden" name="return_to" value="{{ return_to }}">
     <span>已选 <strong data-review-count>0</strong> 个待确认频道</span>
     <button class="btn small danger" type="submit" data-review-batch-action disabled>批量永久删除</button>
   </form>
@@ -27,19 +41,15 @@
         {% for item in suggestions %}<button class="btn small" type="button" data-review-open="{{ channel.id }}" data-target-id="{{ item.channel.id }}">{{ item.channel.name }} · 相似度 {{ '%.0f'|format(item.score) }}%</button>{% endfor %}
         </div>{% else %}<span class="muted small">暂无相似的正式频道</span>{% endif %}</td>
       <td><div class="actions">
-        <form method="post" action="/_admin/review/{{ channel.id }}/confirm"><button class="btn small primary" type="submit">确认为新频道</button></form>
+        <form method="post" action="/_admin/review/{{ channel.id }}/confirm"><input type="hidden" name="return_to" value="{{ return_to }}"><button class="btn small primary" type="submit">确认为新频道</button></form>
         <button class="btn small" type="button" data-review-open="{{ channel.id }}">选择线路合并</button>
         <button class="btn small" type="button" data-review-open="{{ channel.id }}" data-review-mode="delete">管理线路</button>
-        <form method="post" action="/_admin/review/{{ channel.id }}/delete" data-confirm="永久删除「{{ channel.name }}」及其全部待确认线路？此操作无法恢复。"><input type="hidden" name="page" value="{{ page }}"><button class="btn small danger" type="submit">删除频道</button></form>
+        <form method="post" action="/_admin/review/{{ channel.id }}/delete" data-confirm="永久删除「{{ channel.name }}」及其全部待确认线路？此操作无法恢复。"><input type="hidden" name="page" value="{{ page }}"><input type="hidden" name="return_to" value="{{ return_to }}"><button class="btn small danger" type="submit">删除频道</button></form>
       </div></td>
     </tr>{% endfor %}</tbody>
   </table></div>
-  {% else %}<p class="empty">没有待确认的频道。新导入的线路会显示在这里。</p>{% endif %}
-  {% if pages > 1 %}<div class="actions" style="margin-top:14px">
-    {% if page > 1 %}<a class="btn small" href="?page={{ page - 1 }}">上一页</a>{% endif %}
-    <span class="muted small">第 {{ page }} / {{ pages }} 页</span>
-    {% if page < pages %}<a class="btn small" href="?page={{ page + 1 }}">下一页</a>{% endif %}
-  </div>{% endif %}
+  {% else %}<p class="empty">{% if q or group_id %}没有符合筛选条件的待确认频道。{% else %}没有待确认的频道。新导入的线路会显示在这里。{% endif %}</p>{% endif %}
+  {% include "_pagination.html" %}
 </section>
 <div class="modal" id="review-merge-modal" hidden>
   <div class="modal-backdrop" data-modal-close></div>
@@ -48,6 +58,7 @@
       <button class="btn small" type="button" data-modal-close>关闭</button></div>
     <form method="post" id="review-merge-form">
       <input type="hidden" name="page" value="{{ page }}">
+      <input type="hidden" name="return_to" value="{{ return_to }}">
       <div class="modal-tools" id="review-target-tools"><label for="review-merge-target">合并到正式频道</label>
         <select id="review-merge-target" name="target_id" required><option value="">请选择正式频道</option></select></div>
       <div class="modal-list review-merge-content">

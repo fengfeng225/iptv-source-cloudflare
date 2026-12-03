@@ -1,4 +1,22 @@
 {% extends "base.html" %}
+{% macro multiSelect(name, title, options, selected, placeholder) %}
+<div class="multi-select-field">
+  <span class="field-label">{{ title }}</span>
+  <details class="multi-select" data-multi-select data-placeholder="{{ placeholder }}">
+    <summary aria-label="{{ title }}"><span data-selected-summary>{% if selected|length %}已选 {{ selected|length }} 项{% else %}{{ placeholder }}{% endif %}</span><span aria-hidden="true">⌄</span></summary>
+    <div class="multi-select-menu">
+      <input type="search" data-multi-search aria-label="搜索{{ title }}" placeholder="搜索选项" autocomplete="off">
+      <div class="multi-select-toolbar"><span class="muted small">可多选</span><button class="btn link" type="button" data-multi-clear>清空选择</button></div>
+      <div class="multi-select-options">
+        {% for option in options %}
+        <label class="multi-select-option" data-option-search="{{ option.label|lower }}"><input type="checkbox" name="{{ name }}" value="{{ option.value }}" {{ 'checked' if option.value in selected }}><span>{{ option.label }}</span></label>
+        {% else %}<p class="muted small">暂无可选项</p>{% endfor %}
+      </div>
+      <p class="muted small" data-multi-empty hidden>没有匹配的选项</p>
+    </div>
+  </details>
+</div>
+{% endmacro %}
 {% block title %}{{ profile.name }} · IPTV 管理{% endblock %}
 {% block content %}
 <div class="page-head">
@@ -20,7 +38,7 @@
         <button class="btn small primary" type="button" data-modal-open="channel-modal">选择频道</button>
       </div>
       <p class="muted small" style="margin-top:0">
-        设置后只输出选中的频道，下面的分组、关键词、区域等规则不再参与；清空后恢复分组规则。
+        设置后只输出选中的频道，下面的分组、关键词、区域等规则不再参与；来源选择和网络环境仍然生效。清空后恢复分组规则。
         只列出已确认的频道，未确认的频道请先到「待确认」处理。
       </p>
       {% if (pinned_channels|length) %}
@@ -45,12 +63,18 @@
     <section class="panel">
       <div class="panel-head"><h2>规则</h2></div>
       <form method="post" action="/_admin/profiles/{{ profile.slug }}/update">
+        <input type="hidden" name="group_selection_mode" value="multiple">
         <div class="form-grid">
           <label>名称<input name="name" value="{{ profile.name }}" required></label>
           <label>缓存秒数<input name="cache_ttl" type="number" value="{{ profile.cache_ttl }}"></label>
 
-          <label>包含分组（逗号分隔）<input name="include_groups" value="{{ config.include_groups|join(', ') }}"></label>
-          <label>排除分组<input name="exclude_groups" value="{{ config.exclude_groups|join(', ') }}"></label>
+          <div class="span-all">
+            {{ multiSelect('include_source_ids', '只输出这些来源的线路', source_options, config.include_source_ids, '全部来源') }}
+            <p class="hint">不选表示不限来源。选择一个来源后，合并频道只输出该来源的线路，其他来源独有的频道不会输出。</p>
+          </div>
+          {{ multiSelect('include_groups', '包含分组', group_options, config.include_groups, '全部分组') }}
+          {{ multiSelect('exclude_groups', '排除分组', group_options, config.exclude_groups, '不排除分组') }}
+          <p class="hint span-all">选项来自正式频道库已使用的分组。包含分组不选表示不限；同一分组同时包含和排除时，按排除处理。指定频道时不应用分组规则。</p>
           <label>包含关键词<input name="include_keywords" value="{{ config.include_keywords|join(', ') }}"></label>
           <label>排除关键词<input name="exclude_keywords" value="{{ config.exclude_keywords|join(', ') }}"></label>
 

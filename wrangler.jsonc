@@ -23,4 +23,3 @@
   "triggers": { "crons": ["17 19 * * *"] },
   "observability": { "enabled": true },
 }
-

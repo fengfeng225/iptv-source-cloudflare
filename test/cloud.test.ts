@@ -9,6 +9,8 @@ import { applyChannelNumberMigration, applyPendingMigration } from './schema.ts'
 import { parsePlaylist, normalizeKey, inferNetwork, similarity } from '../src/ingest.ts';
 import { parseWhitelist, checkIP, compatible, viewerFrom, regionFrom } from '../src/network.ts';
 import { rewriteM3U8 } from '../src/proxy.ts';
+import { renderPlaylist } from '../src/playlist.ts';
+import { Store } from '../src/store.ts';
 
 let mf: Miniflare;
 let db: any;
@@ -296,4 +298,135 @@ test('CSRF, disabled proxy and HLS URL rewriting', async () => {
   );
   assert.match(rewritten, /url=https%3A%2F%2Fexample.com%2Fpath%2Fkey.bin/);
   assert.match(rewritten, /url=https%3A%2F%2Fexample.com%2Fpath%2Fsegment.ts/);
+});
+
+test('viewer carrier controls render complete Chinese options for creation and editing', async () => {
+  const html = await (await request('/_admin/viewers')).text();
+  const selects = [...html.matchAll(/<select name="carrier">([\s\S]*?)<\/select>/g)];
+  assert.ok(selects.length >= 2);
+  for (const [, options] of selects) {
+    assert.equal((options.match(/<option /g) ?? []).length, 6);
+    for (const [value, label] of [
+      ['unknown', '未知'],
+      ['telecom', '中国电信'],
+      ['unicom', '中国联通'],
+      ['mobile', '中国移动'],
+      ['other', '其它'],
+      ['all', '全部'],
+    ])
+      assert.match(options, new RegExp(`<option value="${value}"[^>]*>${label}</option>`));
+  }
+});
+
+test('catalog and review pagination preserve filters, clamp pages and return after actions', async () => {
+  await db.exec(
+    "INSERT INTO groups(id,name) VALUES(9100,'分页正式分组'),(9101,'仅待确认分组'),(9102,'空分组');",
+  );
+  const items = Array.from({ length: 45 }, (_, i) => ({
+    id: 9100 + i,
+    name: '分页测试' + String(i).padStart(2, '0'),
+  }));
+  await db.batch(
+    items.flatMap(({ id, name }) => [
+      db
+        .prepare('INSERT INTO channels(id,key,name,group_id,reviewed) VALUES(?,?,?,?,1)')
+        .bind(id, name, name, 9100),
+      db
+        .prepare('INSERT INTO pending_channels(id,key,name,group_id) VALUES(?,?,?,?)')
+        .bind(id, name, name, 9101),
+    ]),
+  );
+  try {
+    for (const [path, selector, group] of [
+      ['channels', 'channel-select', '9100'],
+      ['review', 'review-select', '9101'],
+    ]) {
+      const query = `q=${encodeURIComponent('分页测试')}&group_id=${group}&per_page=20`;
+      const html = await (await request(`/_admin/${path}?${query}&page=2`)).text();
+      assert.equal((html.match(new RegExp(`class="${selector}"`, 'g')) ?? []).length, 20);
+      assert.match(html, /第 2 \/ 3 页/);
+      assert.match(html, /aria-label="跳转页码"/);
+      assert.match(html, /aria-current="page">2</);
+      assert.match(html, /name="per_page"/);
+      assert.match(html, /per_page=20/);
+      assert.match(html, new RegExp(`group_id=${group}`));
+      const last = await (await request(`/_admin/${path}?${query}&page=99999`)).text();
+      assert.equal((last.match(new RegExp(`class="${selector}"`, 'g')) ?? []).length, 5);
+      assert.match(last, /第 3 \/ 3 页/);
+      const invalid = await (
+        await request(
+          `/_admin/${path}?q=${encodeURIComponent('分页测试')}&group_id=${group}&per_page=-5&page=bad`,
+        )
+      ).text();
+      assert.match(invalid, /第 1 \//);
+    }
+    const catalog = await (await request('/_admin/channels')).text();
+    assert.match(catalog, /分页正式分组/);
+    assert.doesNotMatch(catalog, /仅待确认分组|空分组/);
+    const back = '/_admin/review?q=test&group_id=9101&per_page=20&page=2';
+    const deleted = await post('/_admin/review/9100/delete', { return_to: back });
+    const location = new URL(deleted.headers.get('location')!, origin);
+    assert.equal(location.pathname, '/_admin/review');
+    for (const [key, value] of new URL(origin + back).searchParams)
+      assert.equal(location.searchParams.get(key), value);
+  } finally {
+    await db.exec(
+      'DELETE FROM pending_channels WHERE id>=9100; DELETE FROM channels WHERE id>=9100; DELETE FROM groups WHERE id>=9100;',
+    );
+  }
+});
+
+test('profile source selection isolates merged channel lines and groups support multiple selections', async () => {
+  await db.exec(`INSERT INTO sources(id,name,origin) VALUES(9200,'来源甲','inline'),(9201,'来源乙','inline');
+    INSERT INTO groups(id,name) VALUES(9200,'分组甲,高清'),(9201,'分组乙'),(9202,'未使用分组');
+    INSERT INTO channels(id,key,name,group_id,reviewed) VALUES(9200,'shared-test','合并测试频道',9200,1),(9201,'only-b-test','乙独有频道',9201,1);
+    INSERT INTO streams(id,source_id,channel_id,fingerprint,url,network,carrier) VALUES(9200,9200,9200,'source-a','https://example.com/source-a.m3u8','ipv4','all'),(9201,9201,9200,'source-b','https://example.com/source-b.m3u8','ipv4','all'),(9202,9201,9201,'source-b-only','https://example.com/source-b-only.m3u8','ipv4','all');
+    INSERT INTO profiles(id,slug,name,config_json) VALUES(9200,'sources-test','来源测试','{}');
+    INSERT INTO profile_channels(profile_id,channel_id,include) VALUES(9200,9200,1);`);
+  try {
+    const response = await post('/_admin/profiles/sources-test/update', {
+      name: '来源测试',
+      group_selection_mode: 'multiple',
+      include_source_ids: ['9200'],
+      include_groups: ['分组甲,高清', '分组乙'],
+      exclude_groups: [],
+    });
+    assert.equal(new URL(response.headers.get('location')!, origin).searchParams.get('err'), null);
+    const profile = await db.prepare('SELECT * FROM profiles WHERE id=9200').first();
+    const config = JSON.parse(profile.config_json);
+    assert.deepEqual(config.include_source_ids, [9200]);
+    assert.deepEqual(config.include_groups, ['分组甲,高清', '分组乙']);
+    const result = await renderPlaylist(
+      new Store(db),
+      { profile },
+      viewerFrom({ supports_ipv4: 1, carrier: 'all' }),
+    );
+    assert.match(result.text, /source-a\.m3u8/);
+    assert.doesNotMatch(result.text, /source-b/);
+    assert.equal(result.stats.reasons['来源不符合'], 1);
+    const html = await (await request('/_admin/profiles/sources-test')).text();
+    assert.match(html, /data-multi-select/);
+    assert.match(html, /name="include_groups" value="分组甲,高清" checked/);
+    assert.match(html, /name="include_groups" value="分组乙" checked/);
+    assert.match(html, /name="include_source_ids" value="9200" checked/);
+    assert.doesNotMatch(html, /value="未使用分组"/);
+
+    await post('/_admin/profiles/sources-test/update', { name: '来源测试' });
+    const cleared = await db.prepare('SELECT * FROM profiles WHERE id=9200').first();
+    assert.deepEqual(JSON.parse(cleared.config_json).include_source_ids, []);
+    const allSources = await renderPlaylist(
+      new Store(db),
+      { profile: cleared },
+      viewerFrom({ supports_ipv4: 1, carrier: 'all' }),
+    );
+    assert.match(allSources.text, /source-a\.m3u8/);
+    assert.match(allSources.text, /source-b\.m3u8/);
+    const rejected = await post('/_admin/profiles/sources-test/update', {
+      include_source_ids: ['garbage'],
+    });
+    assert.ok(new URL(rejected.headers.get('location')!, origin).searchParams.get('err'));
+  } finally {
+    await db.exec(`DELETE FROM profiles WHERE id=9200; DELETE FROM channels WHERE id>=9200;
+      DELETE FROM sources WHERE id>=9200; DELETE FROM groups WHERE id>=9200;`);
+  }
 });

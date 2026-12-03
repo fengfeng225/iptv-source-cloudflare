@@ -12,6 +12,7 @@
 
 <section class="panel">
   <form method="get" class="form-row">
+    <input type="hidden" name="per_page" value="{{ per_page }}">
     <label style="flex:1">搜索
       <input name="q" value="{{ q }}" placeholder="频道名或 key">
     </label>
@@ -22,7 +23,7 @@
       </select>
     </label>
     <button class="btn" type="submit">筛选</button>
-    {% if q or group_id %}<a class="btn" href="/_admin/channels">清除</a>{% endif %}
+    {% if q or group_id %}<a class="btn" href="/_admin/channels?per_page={{ per_page }}">清除</a>{% endif %}
   </form>
 </section>
 
@@ -89,16 +90,6 @@
     <div class="empty"><p>没有符合条件的频道。</p><p>可以手动添加频道和播放地址，也可以从源导入。</p><a class="btn primary" href="/_admin/channels/new">手动添加频道</a></div>
   {% endif %}
 
-  {% if pages > 1 %}
-  <div class="actions" style="margin-top:14px">
-    {% if page > 1 %}
-      <a class="btn small" href="?q={{ q|urlencode }}&group_id={{ group_id }}&review={{ review }}&page={{ page - 1 }}">上一页</a>
-    {% endif %}
-    <span class="muted small">第 {{ page }} / {{ pages }} 页</span>
-    {% if page < pages %}
-      <a class="btn small" href="?q={{ q|urlencode }}&group_id={{ group_id }}&review={{ review }}&page={{ page + 1 }}">下一页</a>
-    {% endif %}
-  </div>
-  {% endif %}
+  {% include "_pagination.html" %}
 </section>
 {% endblock %}
