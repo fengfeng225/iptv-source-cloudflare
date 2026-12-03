@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block title %}待确认 · IPTV 管理{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>待确认频道 <span class="muted small">共 {{ total }} 个</span></h1>
+    <p class="muted small">新解析的线路先进入待确认区，确认后才加入正式频道库并用于订阅。</p></div>
+  <div class="actions"><a class="btn small" href="/_admin/channels">正式频道库</a>
+    {% if pending_count %}<form method="post" action="/_admin/review/confirm-all" data-confirm="将全部待确认频道作为新频道加入正式库？遇到同组同名、重复标识或台号会停止。">
+      <input type="hidden" name="return_to" value="{{ return_to }}">
+      <button class="btn small" type="submit">全部确认为新频道</button></form>
+    <form method="post" action="/_admin/review/delete-all" data-confirm="永久删除全部 {{ pending_count }} 个待确认频道及其线路？此操作不受筛选或分页限制，无法恢复。正式频道不受影响。">
+      <input type="hidden" name="return_to" value="{{ return_to }}">
+      <button class="btn small danger" type="submit">全部删除</button></form>{% endif %}
+  </div>
+</div>
+<section class="panel">
+  <form method="get" class="form-row">
+    <input type="hidden" name="per_page" value="{{ per_page }}">
+    <label style="flex:1">搜索<input name="q" value="{{ q }}" placeholder="频道名或 key"></label>
+    <label>分组<select name="group_id">
+      <option value="">全部分组</option>
+      {% for g in groups %}<option value="{{ g.id }}" {{ 'selected' if group_id|string == g.id|string }}>{{ g.name }}</option>{% endfor %}
+    </select></label>
+    <button class="btn" type="submit">筛选</button>
+    {% if q or group_id %}<a class="btn" href="/_admin/review?per_page={{ per_page }}">清除</a>{% endif %}
+  </form>
+</section>
+<section class="panel">
+  {% if (rows|length) %}
+  <form id="review-batch-form" class="bulk-bar" method="post" action="/_admin/review/batch-confirm">
+    <input type="hidden" name="page" value="{{ page }}">
+    <input type="hidden" name="return_to" value="{{ return_to }}">
+    <span>已选 <strong data-review-count>0</strong> 个待确认频道</span>
+    <button class="btn small primary" type="submit" data-review-batch-action data-confirm="将勾选的待确认频道作为新频道加入正式频道库？" disabled>批量确认为新频道</button>
+    <button class="btn small danger" type="submit" formaction="/_admin/review/batch-delete" data-review-batch-action data-confirm="永久删除选中的待确认频道及其全部待确认线路？此操作无法恢复，正式频道不受影响。" disabled>批量永久删除</button>
+  </form>
+  <p class="muted small">删除仅处理待确认数据。源重新导入时，仍存在的条目可能再次出现。</p>
+  <div class="table-scroll"><table>
+    <thead><tr><th class="batch-check"><input type="checkbox" data-review-check-all aria-label="全选本页待确认频道"></th><th>待确认频道</th><th>分组</th><th>待确认线路</th><th>正式库中是否存在</th><th>操作</th></tr></thead>
+    <tbody>{% for channel, stream_count, existing_channels in rows %}<tr>
+      <td class="batch-check"><input class="review-select" type="checkbox" name="pending_ids" value="{{ channel.id }}" form="review-batch-form" aria-label="选择待确认频道 {{ channel.name }}"></td>
+      <td><strong>{{ channel.name }}</strong><div class="muted small mono">{{ channel.key }}</div></td>
+      <td>{{ channel.group.name if channel.group else '未分组' }}</td><td>{{ stream_count }}</td>
+      <td>{% if (existing_channels|length) %}<div class="actions">
+        {% for item in existing_channels %}<button class="btn small" type="button" data-review-open="{{ channel.id }}" data-target-id="{{ item.id }}">已存在 · {{ item.name }} · {{ item.group.name if item.group else '未分组' }}</button>{% endfor %}
+        </div>{% else %}<span class="muted small">不存在同名频道</span>{% endif %}</td>
+      <td><div class="actions">
+        <form method="post" action="/_admin/review/{{ channel.id }}/confirm"><input type="hidden" name="return_to" value="{{ return_to }}"><button class="btn small primary" type="submit">确认为新频道</button></form>
+        <button class="btn small" type="button" data-review-open="{{ channel.id }}">选择线路合并</button>
+        <button class="btn small" type="button" data-review-open="{{ channel.id }}" data-review-mode="delete">管理线路</button>
+        {% if channel.split_count > 0 and channel.split_count < stream_count %}<form method="post" action="/_admin/review/{{ channel.id }}/split-groups" data-confirm="将其他原始分组的线路移到各自分组的同名待确认频道？"><input type="hidden" name="return_to" value="{{ return_to }}"><button class="btn small" type="submit">按原始分组拆分</button></form>{% endif %}
+        <form method="post" action="/_admin/review/{{ channel.id }}/delete" data-confirm="永久删除「{{ channel.name }}」及其全部待确认线路？此操作无法恢复。"><input type="hidden" name="page" value="{{ page }}"><input type="hidden" name="return_to" value="{{ return_to }}"><button class="btn small danger" type="submit">删除频道</button></form>
+      </div></td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+  {% else %}<p class="empty">{% if q or group_id %}没有符合筛选条件的待确认频道。{% else %}没有待确认的频道。新导入的线路会显示在这里。{% endif %}</p>{% endif %}
+  {% include "_pagination.html" %}
+</section>
+<div class="modal" id="review-merge-modal" hidden>
+  <div class="modal-backdrop" data-modal-close></div>
+  <div class="modal-box review-merge-box">
+    <div class="modal-head"><div><h2 id="review-modal-title">选择要合并的线路</h2><p class="muted small" id="review-merge-subtitle">对照双方线路后，勾选要并入正式频道的线路。</p></div>
+      <button class="btn small" type="button" data-modal-close>关闭</button></div>
+    <form method="post" id="review-merge-form">
+      <input type="hidden" name="page" value="{{ page }}">
+      <input type="hidden" name="return_to" value="{{ return_to }}">
+      <div class="modal-tools" id="review-target-tools"><label for="review-merge-target">合并到正式频道</label>
+        <select id="review-merge-target" name="target_id" required><option value="">请选择正式频道</option></select></div>
+      <div class="modal-list review-merge-content">
+        <p class="notice" id="review-merge-notice" role="status">加载中…</p>
+        <div class="review-compare">
+          <section class="review-line-panel"><div class="review-line-heading"><h3 id="review-incoming-title">待确认线路</h3><button class="btn small" id="review-select-all" type="button">全选可合并线路</button></div><div id="review-incoming-lines"></div></section>
+          <section class="review-line-panel" id="review-existing-panel"><div class="review-line-heading"><h3 id="review-existing-title">目标已有线路</h3><span class="muted small">保持现有线路及设置</span></div><div id="review-existing-lines"></div></section>
+        </div>
+      </div>
+      <div class="modal-foot"><p class="muted small" id="review-merge-count">未勾选的线路继续留在待确认区。</p>
+        <div class="actions"><button class="btn" type="button" data-modal-close>取消</button><button class="btn primary" type="submit" id="review-merge-submit" disabled>合并所选线路</button></div></div>
+    </form>
+  </div>
+</div>
+{% endblock %}
