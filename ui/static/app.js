@@ -38,6 +38,16 @@ document.addEventListener("submit", (event) => {
 });
 
 document.addEventListener("change", (event) => {
+  if (event.target.matches("[data-page-size]")) {
+    event.target.form.elements.page.value = "1";
+    event.target.form.requestSubmit();
+  }
+  const multiSelect = event.target.closest("[data-multi-select]");
+  if (multiSelect) {
+    const count = multiSelect.querySelectorAll('input[type="checkbox"]:checked').length;
+    multiSelect.querySelector("[data-selected-summary]").textContent =
+      count ? `已选 ${count} 项` : multiSelect.dataset.placeholder;
+  }
   if (event.target.matches("[data-review-check-all]")) {
     document.querySelectorAll('input.review-select[form="review-batch-form"]').forEach(box => { box.checked = event.target.checked; });
     updatePendingSelection();
@@ -70,6 +80,14 @@ document.addEventListener("change", (event) => {
 });
 
 document.addEventListener("input", (event) => {
+  if (event.target.matches("[data-multi-search]")) {
+    const select = event.target.closest("[data-multi-select]");
+    const query = event.target.value.trim().toLowerCase();
+    const options = [...select.querySelectorAll("[data-option-search]")];
+    options.forEach(option => { option.hidden = !option.dataset.optionSearch.includes(query); });
+    select.querySelector("[data-multi-empty]").hidden = options.some(option => !option.hidden);
+    return;
+  }
   if (event.target.id !== "channel-search") return;
   const modal = event.target.closest(".modal");
   if (!modal) return;
@@ -81,10 +99,21 @@ document.addEventListener("input", (event) => {
 
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
+  document.querySelectorAll("[data-multi-select][open]").forEach(select => { select.open = false; });
   document.querySelectorAll(".modal:not([hidden])").forEach(closeModal);
 });
 
 document.addEventListener("click", async (event) => {
+  document.querySelectorAll("[data-multi-select][open]").forEach(select => {
+    if (!select.contains(event.target)) select.open = false;
+  });
+  const clear = event.target.closest("[data-multi-clear]");
+  if (clear) {
+    const select = clear.closest("[data-multi-select]");
+    select.querySelectorAll('input[type="checkbox"]').forEach(box => { box.checked = false; });
+    select.querySelector("[data-selected-summary]").textContent = select.dataset.placeholder;
+    return;
+  }
   const reviewOpener = event.target.closest("[data-review-open]");
   if (reviewOpener) {
     const modal = document.getElementById("review-merge-modal");

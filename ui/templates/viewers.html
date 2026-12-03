@@ -13,7 +13,8 @@
       <label>名称<input name="name" placeholder="例如 老家电视" required></label>
       <label>运营商
         <select name="carrier">
-          {% for c in ['unknown'] + carriers|list %}<option value="{{ c }}">{{ carrier_labels.get(c, c) }}</option>{% endfor %}
+          <option value="unknown">未知</option>
+          {% for c in carriers %}<option value="{{ c }}">{{ carrier_labels.get(c, c) }}</option>{% endfor %}
         </select>
       </label>
       <label>区域
@@ -62,7 +63,8 @@
                 <label>名称<input name="name" value="{{ v.name }}" required></label>
                 <label>运营商
                   <select name="carrier">
-                    {% for c in ['unknown'] + carriers|list %}<option value="{{ c }}" {{ 'selected' if v.carrier == c }}>{{ carrier_labels.get(c, c) }}</option>{% endfor %}
+                    <option value="unknown" {{ 'selected' if v.carrier == 'unknown' }}>未知</option>
+                    {% for c in carriers %}<option value="{{ c }}" {{ 'selected' if v.carrier == c }}>{{ carrier_labels.get(c, c) }}</option>{% endfor %}
                   </select>
                 </label>
                 <label>区域

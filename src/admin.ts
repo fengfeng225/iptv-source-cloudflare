@@ -62,6 +62,57 @@ function page(c: C, name: string, context: Row = {}) {
 }
 const one = (c: C, table: string, id: unknown) =>
   c.get('store').one(`SELECT * FROM ${table} WHERE id=?`, [int(id)]);
+const pageSizes = [20, 50, 100, 200];
+function pagination(c: C, total: number, defaultSize: number) {
+  const requested = Number(c.req.query('per_page')),
+    perPage = pageSizes.includes(requested) ? requested : defaultSize,
+    pages = Math.max(1, Math.ceil(total / perPage)),
+    pageNo = Math.min(pages, Math.max(1, int(c.req.query('page'), 1)));
+  const params = new URLSearchParams();
+  for (const key of ['q', 'group_id']) {
+    const value = c.req.query(key);
+    if (value) params.set(key, value);
+  }
+  params.set('per_page', String(perPage));
+  const link = (n: number) => {
+    const query = new URLSearchParams(params);
+    query.set('page', String(n));
+    return '?' + query;
+  };
+  const numbers = [...new Set([1, pages, ...Array.from({ length: 5 }, (_, i) => pageNo + i - 2)])]
+    .filter((n) => n >= 1 && n <= pages)
+    .sort((a, b) => a - b);
+  const links: Row[] = [];
+  numbers.forEach((n, i) => {
+    if (i && n > numbers[i - 1] + 1) links.push({ gap: true });
+    links.push({ number: n, current: n === pageNo, href: link(n) });
+  });
+  return {
+    total,
+    pages,
+    page: pageNo,
+    per_page: perPage,
+    page_sizes: pageSizes,
+    page_links: links,
+    previous_page: pageNo > 1 ? link(pageNo - 1) : null,
+    next_page: pageNo < pages ? link(pageNo + 1) : null,
+    range_start: total ? (pageNo - 1) * perPage + 1 : 0,
+    range_end: Math.min(total, pageNo * perPage),
+    list_path: c.req.path,
+    return_to: c.req.path + link(pageNo),
+  };
+}
+async function usedGroups(store: Store, table: 'channels' | 'pending_channels' = 'channels') {
+  return store.all(
+    `SELECT g.* FROM groups g WHERE EXISTS(SELECT 1 FROM ${table} c WHERE c.group_id=g.id) ORDER BY g.sort_order,g.name`,
+  );
+}
+const reviewReturn = (f: FormData) => {
+  const target = safeReturn(text(f, 'return_to'), '');
+  return target.split('?')[0] === '/_admin/review'
+    ? target
+    : `/_admin/review?page=${Math.max(1, int(f.get('page'), 1))}`;
+};
 async function channelRows(store: Store, withStreamLogo = false): Promise<Row[]> {
   const streamLogo = withStreamLogo
     ? ",(SELECT s.tvg_logo FROM streams s WHERE s.channel_id=c.id AND NULLIF(s.tvg_logo,'') IS NOT NULL ORDER BY s.is_default DESC,s.priority DESC,s.id LIMIT 1) stream_logo"
@@ -308,23 +359,18 @@ admin.get('/_admin/channels', async (c) => {
   if (review) return c.redirect('/_admin/review', 302);
   const clause = where.length ? ' WHERE ' + where.join(' AND ') : '',
     total = Number(await store.scalar('SELECT count(*) FROM channels c' + clause, args)),
-    pages = Math.max(1, Math.ceil(total / 100)),
-    pageNo = Math.min(pages, Math.max(1, int(c.req.query('page'), 1)));
+    paging = pagination(c, total, 100);
   const rows = await store.all(
-    `SELECT c.*,g.name group_name,count(s.id) stream_count FROM channels c LEFT JOIN groups g ON g.id=c.group_id LEFT JOIN streams s ON s.channel_id=c.id ${clause} GROUP BY c.id ORDER BY c.chno IS NULL,c.chno,c.name,c.id LIMIT 100 OFFSET ?`,
-    [...args, (pageNo - 1) * 100],
+    `SELECT c.*,g.name group_name,count(s.id) stream_count FROM channels c LEFT JOIN groups g ON g.id=c.group_id LEFT JOIN streams s ON s.channel_id=c.id ${clause} GROUP BY c.id ORDER BY c.chno IS NULL,c.chno,c.name,c.id LIMIT ? OFFSET ?`,
+    [...args, paging.per_page, (paging.page - 1) * paging.per_page],
   );
   return page(c, 'channels.html', {
     rows: rows.map((r) => [r, r.group_name ? { name: r.group_name } : null, r.stream_count]),
-    groups: await store.all('SELECT * FROM groups ORDER BY sort_order,name'),
-    total,
-    pages,
-    page: pageNo,
-    per_page: 100,
+    groups: await usedGroups(store),
+    ...paging,
     q,
     group_id: group,
     review,
-    return_to: new URL(c.req.url).pathname + new URL(c.req.url).search,
   });
 });
 async function newChannelPage(c: C, form: Row = {}, err?: string) {
@@ -599,30 +645,43 @@ admin.post('/_admin/streams/:id/assign', async (c) => {
 
 admin.get('/_admin/review', async (c) => {
   const store = c.get('store'),
+    q = (c.req.query('q') ?? '').trim(),
+    group = c.req.query('group_id') ?? '',
     channels = await channelRows(store),
-    pending = await pendingRows(store),
+    pending = (await pendingRows(store)).filter(
+      (ch) =>
+        (!q || (ch.name + ' ' + ch.key).toLowerCase().includes(q.toLowerCase())) &&
+        (!group || ch.group_id === int(group)),
+    ),
     aliases = await store.all('SELECT channel_id,alias_norm FROM channel_aliases'),
-    pages = Math.max(1, Math.ceil(pending.length / 50)),
-    pageNo = Math.min(pages, Math.max(1, int(c.req.query('page'), 1)));
-  const rows = pending.slice((pageNo - 1) * 50, pageNo * 50).map((ch) => [
-    ch,
-    ch.stream_count,
-    channels
-      .map((other) => ({
-        channel: other,
-        score: Math.max(
-          similarity(ch.key, other.key),
-          similarity(ch.key, normalizeKey(other.name)),
-          ...aliases
-            .filter((a) => a.channel_id === other.id)
-            .map((a) => similarity(ch.key, a.alias_norm)),
-        ),
-      }))
-      .filter((v) => v.score >= 70)
-      .sort((a, b) => b.score - a.score || a.channel.id - b.channel.id)
-      .slice(0, 3),
-  ]);
-  return page(c, 'review.html', { rows, total: pending.length, pages, page: pageNo });
+    paging = pagination(c, pending.length, 50);
+  const rows = pending
+    .slice((paging.page - 1) * paging.per_page, paging.page * paging.per_page)
+    .map((ch) => [
+      ch,
+      ch.stream_count,
+      channels
+        .map((other) => ({
+          channel: other,
+          score: Math.max(
+            similarity(ch.key, other.key),
+            similarity(ch.key, normalizeKey(other.name)),
+            ...aliases
+              .filter((a) => a.channel_id === other.id)
+              .map((a) => similarity(ch.key, a.alias_norm)),
+          ),
+        }))
+        .filter((v) => v.score >= 70)
+        .sort((a, b) => b.score - a.score || a.channel.id - b.channel.id)
+        .slice(0, 3),
+    ]);
+  return page(c, 'review.html', {
+    rows,
+    ...paging,
+    q,
+    group_id: group,
+    groups: await usedGroups(store, 'pending_channels'),
+  });
 });
 admin.get('/_admin/review/:id/merge-options', async (c) => {
   const store = c.get('store'),
@@ -647,10 +706,11 @@ admin.get('/_admin/review/:id/merge-options', async (c) => {
   });
 });
 admin.post('/_admin/review/confirm-all', async (c) => {
-  const store = c.get('store'),
+  const f = await data(c),
+    store = c.get('store'),
     ids = (await store.all('SELECT id FROM pending_channels')).map((p) => p.id);
   await confirmPending(store, ids);
-  return redirect(c, '/_admin/review', `已将 ${ids.length} 个待确认频道加入正式频道库`);
+  return redirect(c, reviewReturn(f), `已将 ${ids.length} 个待确认频道加入正式频道库`);
 });
 admin.post('/_admin/review/batch-delete', async (c) => {
   const f = await data(c);
@@ -660,7 +720,7 @@ admin.post('/_admin/review/batch-delete', async (c) => {
   );
   return redirect(
     c,
-    `/_admin/review?page=${Math.max(1, int(f.get('page'), 1))}`,
+    reviewReturn(f),
     `已永久删除 ${result.channels} 个待确认频道及 ${result.streams} 条待确认线路`,
   );
 });
@@ -672,7 +732,7 @@ admin.post('/_admin/review/:id/delete', async (c) => {
   );
   return redirect(
     c,
-    `/_admin/review?page=${Math.max(1, int(f.get('page'), 1))}`,
+    reviewReturn(f),
     `已永久删除 ${result.channels} 个待确认频道及 ${result.streams} 条待确认线路`,
   );
 });
@@ -685,13 +745,14 @@ admin.post('/_admin/review/:id/streams/delete', async (c) => {
   );
   return redirect(
     c,
-    `/_admin/review?page=${Math.max(1, int(f.get('page'), 1))}`,
+    reviewReturn(f),
     `已永久删除 ${result.streams} 条待确认线路，剩余 ${result.remaining} 条${result.remaining ? '' : '；空的待确认频道已清理'}`,
   );
 });
 admin.post('/_admin/review/:id/confirm', async (c) => {
+  const f = await data(c);
   await confirmPending(c.get('store'), [int(c.req.param('id'))]);
-  return redirect(c, '/_admin/review', '已加入正式频道库');
+  return redirect(c, reviewReturn(f), '已加入正式频道库');
 });
 admin.post('/_admin/review/:id/merge', async (c) => {
   const f = await data(c),
@@ -711,7 +772,7 @@ admin.post('/_admin/review/:id/merge', async (c) => {
     );
   return redirect(
     c,
-    '/_admin/review',
+    reviewReturn(f),
     `已合并 ${result.moved} 条线路，剩余 ${result.remaining} 条待确认；正式频道设置保持不变`,
   );
 });
@@ -754,16 +815,35 @@ admin.get('/_admin/profiles/:slug', async (c) => {
     'SELECT c.* FROM channels c JOIN profile_channels pc ON c.id=pc.channel_id WHERE pc.profile_id=? AND pc.include=1 ORDER BY c.name',
     [profile.id],
   );
+  const config = configFor(profile),
+    groups = await usedGroups(store),
+    sources = await store.all('SELECT id,name,enabled FROM sources ORDER BY name,id');
+  const groupNames = new Set<string>(groups.map((g) => g.name));
+  const groupOptions = [
+    ...new Set<string>([...groupNames, ...config.include_groups, ...config.exclude_groups]),
+  ].map((name) => ({
+    value: name,
+    label: name + (groupNames.has(name) ? '' : '（当前频道库未使用）'),
+  }));
+  const sourceOptions = sources.map((s) => ({
+    value: s.id,
+    label: s.name + (s.enabled ? '' : '（已停用）'),
+  }));
+  for (const id of config.include_source_ids)
+    if (!sources.some((s) => s.id === id))
+      sourceOptions.push({ value: id, label: `已删除来源 #${id}` });
   return page(c, 'profile_detail.html', {
     profile,
-    config: configFor(profile),
+    config,
+    group_options: groupOptions,
+    source_options: sourceOptions,
     pinned_channels: pinned,
     viewers,
     selected_viewer: selected || null,
     preview_stats: result?.stats,
     preview_head: result?.text.split('\n').slice(0, 25).join('\n') ?? '',
     viewer_env: viewer,
-    groups: await store.all('SELECT * FROM groups ORDER BY sort_order,name'),
+    groups,
   });
 });
 admin.post('/_admin/profiles/:slug/update', async (c) => {
@@ -781,8 +861,18 @@ admin.post('/_admin/profiles/:slug/update', async (c) => {
     'carriers',
     'regions',
     'group_order',
-  ])
-    config[key] = csv(f.get(key));
+  ]) {
+    const values =
+      ['include_groups', 'exclude_groups'].includes(key) &&
+      f.get('group_selection_mode') === 'multiple'
+        ? f.getAll(key).map(String).filter(Boolean)
+        : f.getAll(key).flatMap((v) => csv(v));
+    config[key] = [...new Set(values)];
+  }
+  const sourceValues = f.getAll('include_source_ids').map(String);
+  if (sourceValues.some((v) => !/^[1-9]\d*$/.test(v) || !Number.isSafeInteger(Number(v))))
+    throw new Error('来源选择无效，请刷新后重试');
+  config.include_source_ids = [...new Set(sourceValues.map(Number))];
   for (const key of [
     'allow_adult',
     'only_adult',

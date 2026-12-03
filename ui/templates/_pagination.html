@@ -1,0 +1,25 @@
+<nav class="pagination" aria-label="列表分页">
+  <span class="muted small">共 {{ total }} 条 · 显示 {{ range_start }}–{{ range_end }} 条 · 第 {{ page }} / {{ pages }} 页</span>
+  <div class="pagination-links">
+    {% if previous_page %}<a class="btn small" href="{{ previous_page }}" aria-label="上一页">上一页</a>{% endif %}
+    {% for item in page_links %}
+      {% if item.gap %}<span class="muted" aria-hidden="true">…</span>
+      {% elif item.current %}<span class="btn small primary" aria-current="page">{{ item.number }}</span>
+      {% else %}<a class="btn small" href="{{ item.href }}" aria-label="第 {{ item.number }} 页">{{ item.number }}</a>{% endif %}
+    {% endfor %}
+    {% if next_page %}<a class="btn small" href="{{ next_page }}" aria-label="下一页">下一页</a>{% endif %}
+  </div>
+  <form class="pagination-form" method="get" action="{{ list_path }}">
+    {% if q %}<input type="hidden" name="q" value="{{ q }}">{% endif %}
+    {% if group_id %}<input type="hidden" name="group_id" value="{{ group_id }}">{% endif %}
+    <label>每页
+      <select name="per_page" data-page-size>
+        {% for size in page_sizes %}<option value="{{ size }}" {{ 'selected' if per_page == size }}>{{ size }} 条</option>{% endfor %}
+      </select>
+    </label>
+    <label>跳至
+      <input type="number" name="page" min="1" max="{{ pages }}" value="{{ page }}" required aria-label="跳转页码">
+    </label>
+    <button class="btn small" type="submit">跳转</button>
+  </form>
+</nav>
