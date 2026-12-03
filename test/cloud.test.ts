@@ -380,10 +380,7 @@ test('profile source selection isolates merged channel lines and groups support 
   await db.exec(`INSERT INTO sources(id,name,origin) VALUES(9200,'来源甲','inline'),(9201,'来源乙','inline');
     INSERT INTO groups(id,name) VALUES(9200,'分组甲,高清'),(9201,'分组乙'),(9202,'未使用分组');
     INSERT INTO channels(id,key,name,group_id,reviewed) VALUES(9200,'shared-test','合并测试频道',9200,1),(9201,'only-b-test','乙独有频道',9201,1);
-    INSERT INTO streams(id,source_id,channel_id,fingerprint,url,network,carrier) VALUES
-      (9200,9200,9200,'source-a','https://example.com/source-a.m3u8','ipv4','all'),
-      (9201,9201,9200,'source-b','https://example.com/source-b.m3u8','ipv4','all'),
-      (9202,9201,9201,'source-b-only','https://example.com/source-b-only.m3u8','ipv4','all');
+    INSERT INTO streams(id,source_id,channel_id,fingerprint,url,network,carrier) VALUES(9200,9200,9200,'source-a','https://example.com/source-a.m3u8','ipv4','all'),(9201,9201,9200,'source-b','https://example.com/source-b.m3u8','ipv4','all'),(9202,9201,9201,'source-b-only','https://example.com/source-b-only.m3u8','ipv4','all');
     INSERT INTO profiles(id,slug,name,config_json) VALUES(9200,'sources-test','来源测试','{}');
     INSERT INTO profile_channels(profile_id,channel_id,include) VALUES(9200,9200,1);`);
   try {
