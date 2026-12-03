@@ -1,15 +1,18 @@
 {% extends "base.html" %}
-{% macro multiSelect(name, title, options, selected, placeholder) %}
+{% macro multiSelect(name, title, options, selected, placeholder, ordered=false) %}
 <div class="multi-select-field">
   <span class="field-label">{{ title }}</span>
-  <details class="multi-select" data-multi-select data-placeholder="{{ placeholder }}">
-    <summary aria-label="{{ title }}"><span data-selected-summary>{% if selected|length %}已选 {{ selected|length }} 项{% else %}{{ placeholder }}{% endif %}</span><span aria-hidden="true">⌄</span></summary>
+  <details class="multi-select" data-multi-select data-placeholder="{{ placeholder }}" {% if ordered %}data-multi-ordered{% endif %}>
+    <summary aria-label="{{ title }}"><span data-selected-summary>{{ placeholder }}</span><span aria-hidden="true">⌄</span></summary>
     <div class="multi-select-menu">
       <input type="search" data-multi-search aria-label="搜索{{ title }}" placeholder="搜索选项" autocomplete="off">
       <div class="multi-select-toolbar"><span class="muted small">可多选</span><button class="btn link" type="button" data-multi-clear>清空选择</button></div>
       <div class="multi-select-options">
         {% for option in options %}
-        <label class="multi-select-option" data-option-search="{{ option.label|lower }}"><input type="checkbox" name="{{ name }}" value="{{ option.value }}" {{ 'checked' if option.value in selected }}><span>{{ option.label }}</span></label>
+        <div class="multi-select-option" data-option-search="{{ option.label|lower }}">
+          <label class="multi-select-choice"><input type="checkbox" name="{{ name }}" value="{{ option.value }}" {{ 'checked' if option.value in selected }}><span data-option-label>{{ option.label }}</span></label>
+          {% if ordered %}<span class="multi-select-reorder"><button class="btn small" type="button" data-multi-move="-1" aria-label="上移{{ option.label }}" title="上移">↑</button><button class="btn small" type="button" data-multi-move="1" aria-label="下移{{ option.label }}" title="下移">↓</button></span>{% endif %}
+        </div>
         {% else %}<p class="muted small">暂无可选项</p>{% endfor %}
       </div>
       <p class="muted small" data-multi-empty hidden>没有匹配的选项</p>
@@ -72,8 +75,10 @@
             {{ multiSelect('include_source_ids', '只输出这些来源的线路', source_options, config.include_source_ids, '全部来源') }}
             <p class="hint">不选表示不限来源。选择一个来源后，合并频道只输出该来源的线路，其他来源独有的频道不会输出。</p>
           </div>
-          {{ multiSelect('include_groups', '包含分组', group_options, config.include_groups, '全部分组') }}
-          {{ multiSelect('exclude_groups', '排除分组', group_options, config.exclude_groups, '不排除分组') }}
+          <div class="span-all group-selection-row">
+            {{ multiSelect('include_groups', '包含分组', group_options, config.include_groups, '全部分组') }}
+            {{ multiSelect('exclude_groups', '排除分组', group_options, config.exclude_groups, '不排除分组') }}
+          </div>
           <p class="hint span-all">选项来自正式频道库已使用的分组。包含分组不选表示不限；同一分组同时包含和排除时，按排除处理。指定频道时不应用分组规则。</p>
           <label>包含关键词<input name="include_keywords" value="{{ config.include_keywords|join(', ') }}"></label>
           <label>排除关键词<input name="exclude_keywords" value="{{ config.exclude_keywords|join(', ') }}"></label>
@@ -82,7 +87,7 @@
           <label>只要这些运营商<input name="carriers" value="{{ config.carriers|join(',') }}" placeholder="telecom, unicom"></label>
           <label>只要这些区域<input name="regions" value="{{ config.regions|join(',') }}" placeholder="national, CN-GD"></label>
 
-          <label>每台最多线路<input name="max_streams_per_channel" type="number" value="{{ config.max_streams_per_channel }}"></label>
+          <label>每台最多线路（0 = 不限）<input name="max_streams_per_channel" type="number" min="0" value="{{ config.max_streams_per_channel }}"></label>
           <label>最多频道数<input name="max_channels" type="number" value="{{ config.max_channels if config.max_channels != null else '' }}"></label>
           <label>最低健康分<input name="min_score" type="number" step="0.1" value="{{ config.min_score }}"></label>
 
@@ -97,8 +102,11 @@
           <label>编号步长<input name="numbering_step" type="number" value="{{ config.numbering_step }}"></label>
           <p class="hint span-all">频道库设置的台号始终优先，自动编号和视图设置均不会覆盖；自动编号会跳过已占用台号。</p>
 
-          <label class="span-all">分组顺序<input name="group_order" value="{{ config.group_order|join(', ') }}" placeholder="央视, 卫视, 本地"></label>
-          <label class="span-all">EPG 地址<input name="epg_url" value="{{ config.epg_url or '' }}" placeholder="可选，写入 x-tvg-url"></label>
+          <div class="span-all">
+            {{ multiSelect('group_order', '分组顺序', ordered_group_options, config.group_order, '使用默认顺序', true) }}
+            <p class="hint">按勾选顺序排列，可用上下箭头调整；未选分组排在后面，不会因此被排除。</p>
+          </div>
+          <label class="span-all">EPG 地址（可多个）<textarea name="epg_url" rows="3" placeholder="每行一个地址，也支持逗号分隔">{{ epg_urls_text }}</textarea><span class="hint">留空不输出节目单地址；多个地址按填写顺序写入订阅，播放器按其支持情况读取。</span></label>
           <label>换行符
             <select name="line_ending">
               <option value="lf" {{ 'selected' if config.line_ending == 'lf' }}>LF（默认）</option>

@@ -28,10 +28,21 @@ export const reasonLabels: Record<string, string> = {
   no_stream: '无可用线路',
   limit: '超出数量限制',
 };
-export const configFor = (profile: Row): Row => ({
-  ...constants.DEFAULT_PROFILE_CONFIG,
-  ...json(profile.config_json, {}),
-});
+export function epgURLs(value: unknown): string[] {
+  return [
+    ...new Set(
+      String(value ?? '')
+        .split(/[,\r\n]+/)
+        .map((url) => url.trim())
+        .filter(Boolean),
+    ),
+  ];
+}
+export const configFor = (profile: Row): Row => {
+  const config: Row = { ...constants.DEFAULT_PROFILE_CONFIG, ...json<Row>(profile.config_json, {}) };
+  config.epg_url = epgURLs(config.epg_url).join(',') || null;
+  return config;
+};
 export function normalizePath(value: string): string {
   let path = value.trim().replace(/^\/+|\/+$/g, '');
   if (path.endsWith('/index.m3u') || path.endsWith('/index.m3u8'))

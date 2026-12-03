@@ -166,7 +166,7 @@ test('every management page renders the existing UI without runtime code generat
   assert.match(channels, /CCTV5/);
   assert.match(channels, />1<\/td>/);
 });
-test('native Cloudflare IP metadata isolates carriers and IPv4 IPv6', async () => {
+test('automatic IPv6 requests retain IPv4 lines while carrier and IPTV filters still apply', async () => {
   const first = await request('/auto.m3u', {
     headers: { 'cf-connecting-ip': '1.2.3.4', 'x-forwarded-for': '8.8.8.8' },
     cf: { country: 'CN', regionCode: 'GD', asn: 4134, asOrganization: 'China Telecom' },
@@ -188,8 +188,20 @@ test('native Cloudflare IP metadata isolates carriers and IPv4 IPv6', async () =
     headers: { 'cf-connecting-ip': '240e::1' },
     cf: { country: 'CN', regionCode: 'GD', asn: 4134 },
   });
-  assert.equal(ipv6.headers.get('x-viewer-ipv4'), '0');
-  assert.match(await ipv6.text(), /,Restricted\n/);
+  assert.equal(ipv6.headers.get('x-viewer-ipv4'), '1');
+  assert.equal(ipv6.headers.get('x-viewer-ipv6'), '1');
+  const ipv6Playlist = await ipv6.text();
+  assert.match(ipv6Playlist, /,CCTV5\n/);
+  assert.match(ipv6Playlist, /,Restricted\n/);
+  assert.doesNotMatch(ipv6Playlist, /,CCTV8\n|udp:\/\//);
+  assert.equal(
+    compatible(
+      { network: 'ipv4', carrier: 'all' },
+      {},
+      viewerFrom({ supports_ipv4: 0, supports_ipv6: 1 }),
+    ),
+    'need_ipv4',
+  );
 });
 test('network rules, subscription access tokens and private cache', async () => {
   const response = await post('/_admin/network/settings', {
@@ -428,5 +440,63 @@ test('profile source selection isolates merged channel lines and groups support 
   } finally {
     await db.exec(`DELETE FROM profiles WHERE id=9200; DELETE FROM channels WHERE id>=9200;
       DELETE FROM sources WHERE id>=9200; DELETE FROM groups WHERE id>=9200;`);
+  }
+});
+
+test('profile group order preserves selected order and EPG supports multiple addresses and legacy values', async () => {
+  await db.exec(`INSERT INTO profiles(id,slug,name,config_json) VALUES(9300,'ordering-epg','排序与节目单','{"epg_url":"https://example.com/legacy.xml"}');
+    INSERT INTO groups(id,name) VALUES(9300,'排序甲,高清'),(9301,'排序乙');
+    INSERT INTO channels(id,key,name,group_id,reviewed) VALUES(9300,'order-a','排序频道甲',9300,1),(9301,'order-b','排序频道乙',9301,1);
+    INSERT INTO streams(id,source_id,channel_id,fingerprint,url,network,carrier) VALUES(9300,1,9300,'order-a','https://example.com/order-a.m3u8','all','all'),(9301,1,9301,'order-b','https://example.com/order-b.m3u8','all','all');`);
+  try {
+    const store = new Store(db),
+      viewer = viewerFrom({ supports_ipv4: 1, supports_ipv6: 1, carrier: 'all' });
+    const legacy = await db.prepare('SELECT * FROM profiles WHERE id=9300').first();
+    assert.match(
+      (await renderPlaylist(store, { profile: legacy }, viewer)).text,
+      /^#EXTM3U x-tvg-url="https:\/\/example\.com\/legacy\.xml"\n/,
+    );
+    const response = await post('/_admin/profiles/ordering-epg/update', {
+      name: '排序与节目单',
+      group_selection_mode: 'multiple',
+      include_groups: ['排序甲,高清', '排序乙'],
+      group_order: ['排序乙', '排序甲,高清'],
+      epg_url:
+        ' https://example.com/all.xml \r\nhttps://example.com/all.xml.gz,https://example.com/all.xml\n',
+    });
+    assert.equal(new URL(response.headers.get('location')!, origin).searchParams.get('err'), null);
+    const profile = await db.prepare('SELECT * FROM profiles WHERE id=9300').first(),
+      config = JSON.parse(profile.config_json);
+    assert.deepEqual(config.group_order, ['排序乙', '排序甲,高清']);
+    assert.equal(config.epg_url, 'https://example.com/all.xml,https://example.com/all.xml.gz');
+    const playlist = (await renderPlaylist(store, { profile }, viewer)).text;
+    assert.equal(
+      playlist.split('\n')[0],
+      '#EXTM3U x-tvg-url="https://example.com/all.xml,https://example.com/all.xml.gz"',
+    );
+    assert.ok(playlist.indexOf(',排序频道乙\n') < playlist.indexOf(',排序频道甲\n'));
+    const html = await (await request('/_admin/profiles/ordering-epg')).text();
+    assert.match(html, /data-multi-ordered/);
+    assert.match(html, /name="group_order" value="排序甲,高清" checked/);
+    assert.match(
+      html,
+      /<textarea[^>]*name="epg_url"[^>]*>https:\/\/example\.com\/all\.xml\nhttps:\/\/example\.com\/all\.xml\.gz<\/textarea>/,
+    );
+    const firstOrder = html.indexOf('name="group_order" value="排序乙"'),
+      secondOrder = html.indexOf('name="group_order" value="排序甲,高清"');
+    assert.ok(firstOrder >= 0 && firstOrder < secondOrder);
+    await post('/_admin/profiles/ordering-epg/update', {
+      name: '排序与节目单',
+      group_selection_mode: 'multiple',
+      group_order: [],
+      epg_url: '',
+    });
+    const cleared = await db.prepare('SELECT * FROM profiles WHERE id=9300').first();
+    assert.deepEqual(JSON.parse(cleared.config_json).group_order, []);
+    assert.doesNotMatch((await renderPlaylist(store, { profile: cleared }, viewer)).text, /x-tvg-url/);
+  } finally {
+    await db.exec(
+      'DELETE FROM profiles WHERE id=9300; DELETE FROM channels WHERE id>=9300; DELETE FROM groups WHERE id>=9300;',
+    );
   }
 });
