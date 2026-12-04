@@ -76,7 +76,7 @@
             <p class="hint">不选表示不限来源。选择一个来源后，合并频道只输出该来源的线路，其他来源独有的频道不会输出。</p>
             {% if (missing_source_ids|length) %}
             <div class="notice" role="status">
-              <p>原选择中的 {{ missing_source_ids|length }} 个来源已失效，已从选项中移除。请选择有效来源后保存，或明确选择不限来源。</p>
+              <p>原选择中的 {{ missing_source_ids|length }} 个来源已失效（已删除或保留来源已无正式频道），已从选项中移除。请选择有效来源后保存，或明确选择不限来源。</p>
               <label class="check"><input type="checkbox" name="clear_missing_sources" value="1"> 未选择有效来源时，移除失效限制并改为不限来源</label>
             </div>
             {% endif %}

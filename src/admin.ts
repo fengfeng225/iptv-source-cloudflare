@@ -108,6 +108,14 @@ async function usedSources(store: Store, column: 'channel_id' | 'pending_channel
     `SELECT src.id,src.name FROM sources src WHERE EXISTS(SELECT 1 FROM streams s WHERE s.source_id=src.id AND s.${column} IS NOT NULL) ORDER BY src.name,src.id`,
   );
 }
+async function profileSources(store: Store) {
+  return store.all(
+    `SELECT src.id,src.name,src.enabled FROM sources src
+     WHERE src.origin!='manual' OR src.format!='retained' OR EXISTS(
+       SELECT 1 FROM streams s JOIN channels c ON c.id=s.channel_id WHERE s.source_id=src.id
+     ) ORDER BY src.name,src.id`,
+  );
+}
 const reviewReturn = (f: FormData) => {
   const target = safeReturn(text(f, 'return_to'), '');
   return target.split('?')[0] === '/_admin/review'
@@ -822,7 +830,7 @@ admin.get('/_admin/profiles/:slug', async (c) => {
   );
   const config = configFor(profile),
     groups = await usedGroups(store),
-    sources = await store.all('SELECT id,name,enabled FROM sources ORDER BY name,id');
+    sources = await profileSources(store);
   const groupNames = new Set<string>(groups.map((g) => g.name));
   const groupOptions = [
     ...new Set<string>([
@@ -898,9 +906,9 @@ admin.post('/_admin/profiles/:slug/update', async (c) => {
   config.line_ending = text(f, 'line_ending') === 'crlf' ? 'crlf' : 'lf';
   config.epg_url = epgURLs(f.get('epg_url')).join(',') || null;
   await withCatalogLock(store, async () => {
-    const sources = await store.all('SELECT id FROM sources');
+    const sources = await profileSources(store);
     if (config.include_source_ids.some((id: number) => !sources.some((s) => s.id === id)))
-      throw new Error('所选来源不存在或已删除，请刷新页面后重新选择');
+      throw new Error('所选来源不存在、已删除或保留来源已无正式频道，请刷新页面后重新选择');
     const current = await store.one('SELECT config_json FROM profiles WHERE id=?', [profile.id]);
     if (!current) throw new Error('内容视图不存在');
     const previousIDs = configFor(current).include_source_ids;
