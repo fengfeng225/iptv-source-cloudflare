@@ -3,6 +3,7 @@ import type { Row } from './types';
 import { Store, json, now } from './store';
 import { parseIP, isPublicIP } from './network';
 import { randomToken, sha256 } from './security';
+import { transferProfileSources } from './sources';
 
 const MAX_BYTES = 2 * 1024 * 1024;
 const escapeRE = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -570,13 +571,15 @@ export async function ingestSource(store: Store, source: Row, force = false): Pr
           [source.id, JSON.stringify(missing)],
         ),
       );
-    if (reclaimedOwners.size)
+    if (reclaimedOwners.size) {
+      statements.push(transferProfileSources(store, [...reclaimedOwners], source.id));
       statements.push(
         store.statement(
           "DELETE FROM sources WHERE origin='manual' AND format='retained' AND id IN (SELECT value FROM json_each(?)) AND NOT EXISTS(SELECT 1 FROM streams WHERE source_id=sources.id)",
           [JSON.stringify([...reclaimedOwners])],
         ),
       );
+    }
     statements.push(
       store.update('sources', source.id, {
         content_hash: digest,
