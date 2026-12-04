@@ -57,16 +57,6 @@
             {% endfor %}
           </select>
         </label>
-        <label>网络环境
-          <select name="viewer_id" data-autosubmit>
-            {% for item in viewers %}
-              <option value="{{ item.id }}" {{ 'selected' if selected_viewer == item.id }}>{{ item.name }}{% if item.is_default %}（默认）{% endif %}</option>
-            {% endfor %}
-            {% if not (viewers|length) %}
-              <option value="">自动识别</option>
-            {% endif %}
-          </select>
-        </label>
         <button class="btn small primary" type="submit">切换</button>
       </form>
 
@@ -79,7 +69,7 @@
       </div>
       {% if stats %}
         <div class="play-stats muted small">
-          当前环境：{{ viewer_env.label }} · 输出 {{ stats.channels_emitted }} / {{ stats.channels_total }} 个频道，
+          输出 {{ stats.channels_emitted }} / {{ stats.channels_total }} 个频道，
           {{ stats.streams_emitted }} / {{ stats.streams_total }} 条线路。
         </div>
       {% endif %}
@@ -102,7 +92,7 @@
           {% endfor %}
           <p class="empty" id="play-search-empty" hidden>没有找到匹配的频道。</p>
         {% else %}
-          <p class="empty">当前内容视图没有可用频道。请检查内容视图规则、指定频道或网络环境。</p>
+          <p class="empty">当前内容视图没有输出频道。请检查内容视图规则、指定频道和频道启用状态。</p>
         {% endif %}
       </div>
     {% else %}
