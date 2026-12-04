@@ -45,7 +45,7 @@
         </select>
       </label>
       <label>访问路径<input name="path" placeholder="例如 living 或 elders.m3u" required></label>
-      <label>访问令牌（可选）<input name="access_token" placeholder="留空则只靠路径保护"></label>
+      <div><label for="new-subscription-token">访问令牌（可选）</label><div class="input-action"><input id="new-subscription-token" name="access_token" placeholder="留空则只靠路径保护"><button class="btn" type="button" data-generate-token>随机生成</button></div></div>
       <label>缓存秒数<input name="cache_ttl" type="number" value="30"></label>
     </div>
     <div class="actions" style="margin-top:12px"><button class="btn primary" type="submit">创建</button></div>
@@ -93,7 +93,7 @@
                   </select>
                 </label>
                 <label>访问路径<input name="path" value="{{ sub.path }}" required></label>
-                <label>访问令牌<input name="access_token" value="{{ sub.access_token or '' }}"></label>
+                <div><label for="subscription-token-{{ sub.id }}">访问令牌</label><div class="input-action"><input id="subscription-token-{{ sub.id }}" name="access_token" value="{{ sub.access_token or '' }}"><button class="btn" type="button" data-generate-token>随机生成</button></div></div>
                 <label>缓存秒数<input name="cache_ttl" type="number" value="{{ sub.cache_ttl }}"></label>
                 <label class="check"><input type="checkbox" name="enabled" value="1" {{ 'checked' if sub.enabled }}> 启用</label>
               </div>

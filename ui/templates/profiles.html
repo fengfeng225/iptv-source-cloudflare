@@ -3,17 +3,8 @@
 {% block content %}
 <div class="page-head">
   <h1>内容视图</h1>
-  <span class="muted small">选择输出的频道、分组和来源线路，供订阅链接使用</span>
+  <div class="actions"><span class="muted small">选择输出的频道、分组和来源线路，供订阅链接使用</span><a class="btn primary" href="/_admin/profiles/create/new">新建内容视图</a></div>
 </div>
-
-<section class="panel">
-  <div class="panel-head"><h2>新建</h2></div>
-  <form method="post" action="/_admin/profiles/add" class="form-row">
-    <label style="flex:1">slug<input name="slug" placeholder="例如 sports" required></label>
-    <label style="flex:1">名称<input name="name" placeholder="例如 体育" required></label>
-    <button class="btn primary" type="submit">创建</button>
-  </form>
-</section>
 
 <section class="panel">
   <table>
