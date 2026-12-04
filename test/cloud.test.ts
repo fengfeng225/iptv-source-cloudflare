@@ -7,7 +7,7 @@ import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { hashPassword, verifyPassword } from '../src/security.ts';
 import { applyChannelNumberMigration, applyPendingMigration } from './schema.ts';
 import { parsePlaylist, normalizeKey, inferNetwork, similarity } from '../src/ingest.ts';
-import { parseWhitelist, checkIP, compatible, viewerFrom, regionFrom } from '../src/network.ts';
+import { parseWhitelist, checkIP } from '../src/network.ts';
 import { rewriteM3U8 } from '../src/proxy.ts';
 import { renderPlaylist } from '../src/playlist.ts';
 import { Store } from '../src/store.ts';
@@ -111,18 +111,13 @@ test('password compatibility and safe text parsing', async () => {
     2,
   );
 });
-test('IPv4 IPv6 CIDR whitelist and conservative compatibility', () => {
+test('IPv4 IPv6 CIDR whitelist remains an access control', () => {
   assert.ok(checkIP('192.168.1.*', '::ffff:192.168.1.2').allowed);
   assert.ok(checkIP('240e::/16', '240e::1').allowed);
   assert.ok(checkIP('10.0.0.1-10.0.0.10', '10.0.0.5').allowed);
   assert.equal(checkIP('garbage', '1.2.3.4').allowed, false);
   assert.equal(checkIP('# comment', '1.2.3.4').allowed, true);
   assert.equal(parseWhitelist('10.*.1.*').errors.length, 1);
-  assert.equal(regionFrom('CN', 'GD', ''), 'CN-GD');
-  assert.equal(
-    compatible({ network: 'ipv4', carrier: 'unicom' }, {}, viewerFrom({ supports_ipv4: 1 }, true)),
-    'unknown_carrier',
-  );
 });
 test('health, unauthenticated API and login', async () => {
   assert.equal((await request('/health')).status, 200);
@@ -144,12 +139,9 @@ test('every management page renders the existing UI without runtime code generat
     '/_admin/profiles',
     '/_admin/profiles/full',
     '/_admin/profiles/full?preview=1',
-    '/_admin/viewers',
     '/_admin/subscriptions',
     '/_admin/subscriptions/1/test',
     '/_admin/play',
-    '/_admin/network',
-    '/_admin/network?ip=127.0.0.1&subscription_id=1',
     '/_admin/settings',
     '/_admin/logs',
   ]) {
@@ -166,7 +158,7 @@ test('every management page renders the existing UI without runtime code generat
   assert.match(channels, /CCTV5/);
   assert.match(channels, />1<\/td>/);
 });
-test('automatic IPv6 requests retain IPv4 lines while carrier and IPTV filters still apply', async () => {
+test('subscriptions emit identical content across IP versions, carriers and regions', async () => {
   const first = await request('/auto.m3u', {
     headers: { 'cf-connecting-ip': '1.2.3.4', 'x-forwarded-for': '8.8.8.8' },
     cf: { country: 'CN', regionCode: 'GD', asn: 4134, asOrganization: 'China Telecom' },
@@ -174,44 +166,91 @@ test('automatic IPv6 requests retain IPv4 lines while carrier and IPTV filters s
   const playlist = await first.text();
   assert.equal(first.status, 200);
   assert.match(playlist, /,CCTV5\n/);
-  assert.doesNotMatch(playlist, /,CCTV8\n|,Restricted\n/);
-  assert.equal(first.headers.get('x-viewer-carrier'), 'telecom');
-  assert.equal(first.headers.get('x-viewer-ipv6'), '0');
+  assert.match(playlist, /,CCTV8\n/);
+  assert.match(playlist, /,Restricted\n/);
+  assert.match(playlist, /udp:\/\/239\.0\.0\.1:1234/);
+  assert.equal(first.headers.get('x-viewer-carrier'), null);
+  assert.equal(first.headers.get('x-viewer-ipv6'), null);
+  assert.equal(first.headers.get('vary'), null);
   assert.match(first.headers.get('cache-control')!, /^private/);
   const second = await request('/auto', {
     headers: { 'cf-connecting-ip': '8.8.8.8', 'if-none-match': first.headers.get('etag')! },
     cf: { country: 'CN', regionCode: 'GD', asn: 4837, asOrganization: 'China Unicom' },
   });
-  assert.equal(second.status, 200);
-  assert.match(await second.text(), /,CCTV8\n/);
+  assert.equal(second.status, 304);
   const ipv6 = await request('/auto', {
     headers: { 'cf-connecting-ip': '240e::1' },
-    cf: { country: 'CN', regionCode: 'GD', asn: 4134 },
+    cf: { country: 'CN', regionCode: 'SD', asn: 9808 },
   });
-  assert.equal(ipv6.headers.get('x-viewer-ipv4'), '1');
-  assert.equal(ipv6.headers.get('x-viewer-ipv6'), '1');
-  const ipv6Playlist = await ipv6.text();
-  assert.match(ipv6Playlist, /,CCTV5\n/);
-  assert.match(ipv6Playlist, /,Restricted\n/);
-  assert.doesNotMatch(ipv6Playlist, /,CCTV8\n|udp:\/\//);
+  assert.equal(await ipv6.text(), playlist);
+  assert.equal(ipv6.headers.get('etag'), first.headers.get('etag'));
+  const head = await request('/auto', { method: 'HEAD' });
+  assert.equal(head.headers.get('etag'), first.headers.get('etag'));
   assert.equal(
-    compatible(
-      { network: 'ipv4', carrier: 'all' },
-      {},
-      viewerFrom({ supports_ipv4: 0, supports_ipv6: 1 }),
-    ),
-    'need_ipv4',
+    Number(head.headers.get('content-length')),
+    new TextEncoder().encode(playlist).length,
   );
+  assert.equal(await head.text(), '');
 });
-test('network rules, subscription access tokens and private cache', async () => {
-  const response = await post('/_admin/network/settings', {
-    ip_lookup_enabled: '1',
-    ip_network_rules: '192.168.1.0/24,客厅电视',
-  });
-  assert.equal(response.status, 303);
-  const detection = (await (await request('/_api/network/detect?ip=192.168.1.9')).json()) as any;
-  assert.equal(detection.source, 'cidr');
-  assert.equal(detection.viewer.supports_iptv, true);
+test('legacy environment bindings, rules and query overrides do not filter any protocols', async () => {
+  const store = new Store(db);
+  await store.write([store.settingStatement('ip_network_rules', '127.0.0.0/8,客厅电视')]);
+  await db.prepare('UPDATE subscriptions SET allow_query_override=1 WHERE id=1').run();
+  await db
+    .prepare(
+      `INSERT INTO streams(id,source_id,channel_id,fingerprint,url,network,carrier,region)
+    VALUES(5,1,3,'rtsp','rtsp://223.99.188.13/PLTV/test','iptv','mobile','CN-SD'),
+    (6,1,3,'rtp','rtp://239.1.1.1:1234','iptv','unicom','CN-LN')`,
+    )
+    .run();
+  const original = await db
+    .prepare('SELECT config_json FROM profiles WHERE id=1')
+    .first('config_json');
+  try {
+    await store.write([
+      store.statement('UPDATE profiles SET config_json=? WHERE id=1', [
+        JSON.stringify({
+          networks: ['ipv6'],
+          carriers: ['other'],
+          regions: ['overseas'],
+          max_streams_per_channel: 0,
+        }),
+      ]),
+    ]);
+    const plain = await request('/living'),
+      text = await plain.text();
+    for (const url of [
+      'https://example.com/a.m3u8',
+      'https://example.com/b.m3u8',
+      'https://example.com/c.m3u8',
+      'udp://239.0.0.1:1234',
+      'rtsp://223.99.188.13/PLTV/test',
+      'rtp://239.1.1.1:1234',
+    ])
+      assert.ok(text.includes(url), url);
+    const override = await request('/living?carrier=other&ipv4=0&ipv6=0&iptv=0&region=overseas');
+    assert.equal(await override.text(), text);
+    assert.equal(override.headers.get('etag'), plain.headers.get('etag'));
+    const preview = (await (await request('/_api/subscriptions/1/test?viewer_id=1')).json()) as any;
+    assert.equal(preview.stats.streams_emitted, 6);
+    assert.equal(preview.viewer, undefined);
+    assert.equal(preview.stats.viewer, undefined);
+    assert.match(
+      await (await request('/_admin/profiles/full?preview=1&viewer_id=1')).text(),
+      /rtsp:\/\/223\.99\.188\.13/,
+    );
+    assert.match(
+      await (await request('/_admin/play?viewer_id=1')).text(),
+      /rtsp:\/\/223\.99\.188\.13/,
+    );
+  } finally {
+    await store.write([
+      store.statement('UPDATE profiles SET config_json=? WHERE id=1', [original]),
+      store.statement('DELETE FROM streams WHERE id IN (5,6)'),
+    ]);
+  }
+});
+test('subscription access tokens, whitelist and private cache remain enforced', async () => {
   await post('/_admin/subscriptions/add', {
     name: '受保护',
     profile_id: '1',
@@ -230,6 +269,34 @@ test('network rules, subscription access tokens and private cache', async () => 
     playlist_ip_whitelist: '',
     whitelist_deny_status: '403',
   });
+});
+test('UA playback entries ignore network labels while signatures and content exclusions remain enforced', async () => {
+  const store = new Store(db);
+  await store.write([
+    store.statement('UPDATE streams SET network=?,attrs_json=? WHERE id=1', [
+      'iptv',
+      JSON.stringify({ vlc_opts: ['#EXTVLCOPT:http-user-agent=fixture-UA'] }),
+    ]),
+  ]);
+  try {
+    const text = await (await request('/living')).text();
+    const entry = text.split('\n').find((line) => line.includes('/_play/1/1/'));
+    assert.ok(entry, 'an old IPTV label must not disable a public HTTP UA entry');
+    const url = new URL(entry);
+    url.searchParams.set('sig', '0'.repeat(64));
+    assert.equal((await request(url.pathname + url.search)).status, 403);
+    await store.write([
+      store.statement('INSERT INTO profile_channels(profile_id,channel_id,include) VALUES(1,1,0)'),
+    ]);
+    const valid = new URL(entry);
+    assert.equal((await request(valid.pathname + valid.search)).status, 403);
+    assert.doesNotMatch(await (await request('/living')).text(), /,CCTV5\n/);
+  } finally {
+    await store.write([
+      store.statement("UPDATE streams SET network='ipv4',attrs_json='{}' WHERE id=1"),
+      store.statement('DELETE FROM profile_channels WHERE profile_id=1 AND channel_id=1'),
+    ]);
+  }
 });
 test('source ingestion is persisted, repeatable and preserves manual overrides', async () => {
   const body =
@@ -264,7 +331,7 @@ test('source ingestion is persisted, repeatable and preserves manual overrides',
   assert.equal(changed.excluded, 1);
   assert.equal(await scalar('SELECT count(*) FROM streams WHERE source_id=?', id), 2);
 });
-test('channel numbers, pinned channels, defaults, merges and viewer references', async () => {
+test('channel numbers, pinned channels, defaults and merges', async () => {
   await post('/_admin/channels/1/chno', { chno: '101', return_to: '/_admin/channels' });
   assert.equal(await scalar('SELECT chno FROM channels WHERE id=1'), 101);
   await post('/_admin/profiles/full/channels', { channel_ids: ['1'] });
@@ -285,13 +352,6 @@ test('channel numbers, pinned channels, defaults, merges and viewer references',
   await post('/_admin/channels/3/merge', { target_id: '1' });
   assert.equal(await scalar('SELECT count(*) FROM channels WHERE id=3'), 0);
   assert.equal(await scalar('SELECT channel_id FROM streams WHERE id=3'), 1);
-  await post('/_admin/viewers/add', {
-    name: '移动手机',
-    carrier: 'mobile',
-    region: 'CN-BJ',
-    supports_ipv6: '1',
-  });
-  assert.equal(await scalar("SELECT supports_ipv4 FROM viewers WHERE name='移动手机'"), 0);
 });
 test('CSRF, disabled proxy and HLS URL rewriting', async () => {
   assert.equal(
@@ -312,21 +372,30 @@ test('CSRF, disabled proxy and HLS URL rewriting', async () => {
   assert.match(rewritten, /url=https%3A%2F%2Fexample.com%2Fpath%2Fsegment.ts/);
 });
 
-test('viewer carrier controls render complete Chinese options for creation and editing', async () => {
-  const html = await (await request('/_admin/viewers')).text();
-  const selects = [...html.matchAll(/<select name="carrier">([\s\S]*?)<\/select>/g)];
-  assert.ok(selects.length >= 2);
-  for (const [, options] of selects) {
-    assert.equal((options.match(/<option /g) ?? []).length, 6);
-    for (const [value, label] of [
-      ['unknown', '未知'],
-      ['telecom', '中国电信'],
-      ['unicom', '中国联通'],
-      ['mobile', '中国移动'],
-      ['other', '其它'],
-      ['all', '全部'],
-    ])
-      assert.match(options, new RegExp(`<option value="${value}"[^>]*>${label}</option>`));
+test('network environment pages and controls are removed throughout management', async () => {
+  for (const path of ['/_admin/viewers', '/_admin/network', '/_api/network/detect'])
+    assert.equal((await request(path)).status, 404, path);
+  for (const path of [
+    '/_admin/viewers/add',
+    '/_admin/viewers/1/update',
+    '/_admin/viewers/1/delete',
+    '/_admin/network/settings',
+  ])
+    assert.equal((await post(path)).status, 404, path);
+  for (const path of [
+    '/_admin',
+    '/_admin/subscriptions',
+    '/_admin/profiles/full',
+    '/_admin/play',
+    '/_admin/channels/1',
+    '/_admin/logs',
+  ]) {
+    const html = await (await request(path)).text();
+    assert.doesNotMatch(
+      html,
+      /网络环境|访问者识别|环境兼容性|有效环境|name="viewer_id"|name="allow_query_override"|name="networks"|name="carriers"|name="regions"/,
+      path,
+    );
   }
 });
 
@@ -408,11 +477,7 @@ test('profile source selection isolates merged channel lines and groups support 
     const config = JSON.parse(profile.config_json);
     assert.deepEqual(config.include_source_ids, [9200]);
     assert.deepEqual(config.include_groups, ['分组甲,高清', '分组乙']);
-    const result = await renderPlaylist(
-      new Store(db),
-      { profile },
-      viewerFrom({ supports_ipv4: 1, carrier: 'all' }),
-    );
+    const result = await renderPlaylist(new Store(db), { profile });
     assert.match(result.text, /source-a\.m3u8/);
     assert.doesNotMatch(result.text, /source-b/);
     assert.equal(result.stats.reasons['来源不符合'], 1);
@@ -426,11 +491,7 @@ test('profile source selection isolates merged channel lines and groups support 
     await post('/_admin/profiles/sources-test/update', { name: '来源测试' });
     const cleared = await db.prepare('SELECT * FROM profiles WHERE id=9200').first();
     assert.deepEqual(JSON.parse(cleared.config_json).include_source_ids, []);
-    const allSources = await renderPlaylist(
-      new Store(db),
-      { profile: cleared },
-      viewerFrom({ supports_ipv4: 1, carrier: 'all' }),
-    );
+    const allSources = await renderPlaylist(new Store(db), { profile: cleared });
     assert.match(allSources.text, /source-a\.m3u8/);
     assert.match(allSources.text, /source-b\.m3u8/);
     const rejected = await post('/_admin/profiles/sources-test/update', {
@@ -449,11 +510,10 @@ test('profile group order preserves selected order and EPG supports multiple add
     INSERT INTO channels(id,key,name,group_id,reviewed) VALUES(9300,'order-a','排序频道甲',9300,1),(9301,'order-b','排序频道乙',9301,1);
     INSERT INTO streams(id,source_id,channel_id,fingerprint,url,network,carrier) VALUES(9300,1,9300,'order-a','https://example.com/order-a.m3u8','all','all'),(9301,1,9301,'order-b','https://example.com/order-b.m3u8','all','all');`);
   try {
-    const store = new Store(db),
-      viewer = viewerFrom({ supports_ipv4: 1, supports_ipv6: 1, carrier: 'all' });
+    const store = new Store(db);
     const legacy = await db.prepare('SELECT * FROM profiles WHERE id=9300').first();
     assert.match(
-      (await renderPlaylist(store, { profile: legacy }, viewer)).text,
+      (await renderPlaylist(store, { profile: legacy })).text,
       /^#EXTM3U x-tvg-url="https:\/\/example\.com\/legacy\.xml"\n/,
     );
     const response = await post('/_admin/profiles/ordering-epg/update', {
@@ -469,7 +529,7 @@ test('profile group order preserves selected order and EPG supports multiple add
       config = JSON.parse(profile.config_json);
     assert.deepEqual(config.group_order, ['排序乙', '排序甲,高清']);
     assert.equal(config.epg_url, 'https://example.com/all.xml,https://example.com/all.xml.gz');
-    const playlist = (await renderPlaylist(store, { profile }, viewer)).text;
+    const playlist = (await renderPlaylist(store, { profile })).text;
     assert.equal(
       playlist.split('\n')[0],
       '#EXTM3U x-tvg-url="https://example.com/all.xml,https://example.com/all.xml.gz"',
@@ -493,10 +553,7 @@ test('profile group order preserves selected order and EPG supports multiple add
     });
     const cleared = await db.prepare('SELECT * FROM profiles WHERE id=9300').first();
     assert.deepEqual(JSON.parse(cleared.config_json).group_order, []);
-    assert.doesNotMatch(
-      (await renderPlaylist(store, { profile: cleared }, viewer)).text,
-      /x-tvg-url/,
-    );
+    assert.doesNotMatch((await renderPlaylist(store, { profile: cleared })).text, /x-tvg-url/);
   } finally {
     await db.exec(
       'DELETE FROM profiles WHERE id=9300; DELETE FROM channels WHERE id>=9300; DELETE FROM groups WHERE id>=9300;',

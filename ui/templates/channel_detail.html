@@ -163,28 +163,6 @@
 
   <div class="stack">
     <section class="panel">
-      <div class="panel-head"><h2>环境兼容性</h2></div>
-      {% if (matrix|length) %}
-        {% for viewer, ok_count, total in matrix %}
-          <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border)">
-            <div>
-              <div>{{ viewer.name }}</div>
-              <div class="muted small">{{ viewer.carrier }}{% if viewer.supports_ipv4 %} · IPv4{% endif %}{% if viewer.supports_ipv6 %} · IPv6{% endif %}{% if viewer.supports_iptv %} · IPTV{% endif %}</div>
-            </div>
-            <div>
-              {% if total == 0 %}<span class="badge">-</span>
-              {% elif ok_count == 0 %}<span class="badge bad">0 / {{ total }}</span>
-              {% elif ok_count < total %}<span class="badge warn">{{ ok_count }} / {{ total }}</span>
-              {% else %}<span class="badge ok">{{ ok_count }} / {{ total }}</span>{% endif %}
-            </div>
-          </div>
-        {% endfor %}
-      {% else %}
-        <p class="muted small">还没有环境档案。</p>
-      {% endif %}
-    </section>
-
-    <section class="panel">
       <div class="panel-head"><h2>别名（{{ channel.aliases|length }}）</h2></div>
       {% if (channel.aliases|length) %}
         {% for alias in channel.aliases %}<span class="badge">{{ alias.alias_norm }}</span> {% endfor %}

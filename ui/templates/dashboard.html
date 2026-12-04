@@ -15,7 +15,7 @@
 {% endif %}
 
 <section class="hero">
-  <div><div class="eyebrow">ONE LIBRARY. EVERY SCREEN.</div><h2>一个频道库，连接每一块屏幕。</h2><p>整理直播源，为家人定制内容，让不同网络各取所需。</p><div class="actions"><a class="btn primary" href="/_admin/play">{{ icon('play', 16) }} 开始观看</a><a class="btn" href="/_admin/network">检查网络匹配 {{ icon('arrow', 16) }}</a></div></div>
+  <div><div class="eyebrow">ONE LIBRARY. EVERY SCREEN.</div><h2>一个频道库，连接每一块屏幕。</h2><p>整理直播源，为家人定制频道，通过固定订阅地址同步内容。</p><div class="actions"><a class="btn primary" href="/_admin/play">{{ icon('play', 16) }} 开始观看</a><a class="btn" href="/_admin/subscriptions">管理订阅 {{ icon('arrow', 16) }}</a></div></div>
   {% include '_signal_art.html' %}
 </section>
 <div class="cards dashboard-stats">
@@ -32,13 +32,12 @@
   </div>
   {% if (subscriptions|length) %}
   <table>
-    <thead><tr><th>名称</th><th>内容</th><th>环境</th><th>地址</th><th></th></tr></thead>
+    <thead><tr><th>名称</th><th>内容视图</th><th>地址</th><th></th></tr></thead>
     <tbody>
     {% for sub in subscriptions %}
       <tr>
         <td>{{ sub.name }}</td>
         <td><span class="badge">{{ sub.profile.name }}</span></td>
-        <td>{{ sub.viewer.name if sub.viewer else '自动识别' }}</td>
         <td class="mono">
           {% if sub.access_token %}<span title="使用右侧按钮复制完整地址">{{ base_url }}/{{ sub.path }}?token=••••••••</span>{% else %}{{ base_url }}/{{ sub.path }}{% endif %}
         </td>
@@ -87,14 +86,14 @@
   <div class="panel-head"><h2>最近访问</h2><a class="btn small" href="/_admin/logs">全部</a></div>
   {% if (logs|length) %}
   <table>
-    <thead><tr><th>时间</th><th>路径</th><th>IP</th><th>环境</th><th>状态</th></tr></thead>
+    <thead><tr><th>时间</th><th>路径</th><th>IP</th><th>协议</th><th>状态</th></tr></thead>
     <tbody>
     {% for log in logs %}
       <tr>
         <td>{{ log.created_at|dt }}</td>
         <td class="mono">{{ log.path }}</td>
         <td class="mono">{{ log.ip }}</td>
-        <td>{{ carrier_names.get(log.detected_carrier, '-') }}{% if log.request_ip_version %} / IPv{{ log.request_ip_version }}{% endif %}</td>
+        <td>{% if log.request_ip_version %}IPv{{ log.request_ip_version }}{% else %}—{% endif %}</td>
         <td>{{ log.status }}</td>
       </tr>
     {% endfor %}

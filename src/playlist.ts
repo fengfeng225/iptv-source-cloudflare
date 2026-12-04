@@ -1,18 +1,11 @@
 import constants from './constants.json';
-import type { Row, ViewerEnv } from './types';
+import type { Row } from './types';
 import { Store, int, json } from './store';
-import { compatible } from './network';
 import { sha256 } from './security';
 import { playbackIdentity } from './ingest';
 
 export const reasonLabels: Record<string, string> = {
-  ok: '可用',
-  need_ipv4: '需要 IPv4',
-  need_ipv6: '需要 IPv6',
-  need_iptv: '需要 IPTV 专网',
-  unknown_carrier: '运营商未知',
-  carrier_mismatch: '运营商不匹配',
-  region_mismatch: '区域不匹配',
+  ok: '已输出',
   excluded: '已手动排除',
   adult: '成人内容',
   adult_only: '非成人内容',
@@ -22,9 +15,6 @@ export const reasonLabels: Record<string, string> = {
   keyword: '关键词过滤',
   logo: '缺少台标',
   score: '健康分不足',
-  network: '网络类型不符合',
-  carrier: '运营商不符合',
-  region: '区域不符合',
   source: '来源不符合',
   no_stream: '无可用线路',
   limit: '超出数量限制',
@@ -44,6 +34,8 @@ export const configFor = (profile: Row): Row => {
     ...constants.DEFAULT_PROFILE_CONFIG,
     ...json<Row>(profile.config_json, {}),
   };
+  // Ignore retired environment constraints in profiles created by older versions.
+  for (const key of ['networks', 'carriers', 'regions', 'debug_comment']) delete config[key];
   config.epg_url = epgURLs(config.epg_url).join(',') || null;
   return config;
 };
@@ -97,25 +89,6 @@ export function contentAllowed(
   if (config.exclude_keywords?.some((k: string) => channel.name.includes(k))) return 'keyword';
   if (config.require_logo && !(channel.logo || stream.tvg_logo)) return 'logo';
   if (Number(stream.score) < Number(config.min_score || 0)) return 'score';
-  if (
-    config.networks?.length &&
-    stream.network !== 'all' &&
-    !config.networks.includes(stream.network)
-  )
-    return 'network';
-  if (
-    config.carriers?.length &&
-    stream.carrier !== 'all' &&
-    !config.carriers.includes(stream.carrier)
-  )
-    return 'carrier';
-  if (
-    config.regions?.length &&
-    !(channel.region === 'national'
-      ? config.regions.some((r: string) => r !== 'overseas')
-      : config.regions.includes(channel.region))
-  )
-    return 'region';
   return 'ok';
 }
 export const attrEscape = (v: unknown) =>
@@ -193,7 +166,6 @@ export interface RenderResult {
 export async function renderPlaylist(
   store: Store,
   subscription: Row,
-  viewer: ViewerEnv,
   debug = false,
   playbackURL?: (stream: Row) => Promise<string>,
 ): Promise<RenderResult> {
@@ -225,8 +197,7 @@ export async function renderPlaylist(
       count('not_selected');
       continue;
     }
-    let reason = contentAllowed(stream, channel, config, include.has(channel.id), exclude);
-    if (reason === 'ok') reason = compatible(stream, channel, viewer);
+    const reason = contentAllowed(stream, channel, config, include.has(channel.id), exclude);
     if (reason !== 'ok') count(reason);
     const bucket = buckets.get(channel.id) ?? { channel, streams: [], reasons: [] };
     bucket.reasons.push(reason);
@@ -306,7 +277,7 @@ export async function renderPlaylist(
   }
   const ending = config.line_ending === 'crlf' ? '\r\n' : '\n',
     lines = ['#EXTM3U' + (config.epg_url ? ` x-tvg-url="${attrEscape(config.epg_url)}"` : '')];
-  if (debug) lines.push(`# 环境: ${viewer.label} | 频道 ${available.length} 个`);
+  if (debug) lines.push(`# 内容视图: ${profile.name} | 频道 ${available.length} 个`);
   const channels: Row[] = [];
   let emitted = 0;
   for (const bucket of available) {
@@ -356,7 +327,6 @@ export async function renderPlaylist(
       ),
       unavailable: unavailable.slice(0, 30),
       unavailable_total: unavailable.length,
-      viewer: viewer.label,
     },
   };
 }

@@ -41,7 +41,7 @@
         <button class="btn small primary" type="button" data-modal-open="channel-modal">选择频道</button>
       </div>
       <p class="muted small" style="margin-top:0">
-        设置后只输出选中的频道，下面的分组、关键词、区域等规则不再参与；来源选择和网络环境仍然生效。清空后恢复分组规则。
+        设置后只输出选中的频道，下面的分组、关键词等规则不再参与；来源选择、手动排除和成人内容开关仍然生效。清空后恢复分组规则。
         只列出已确认的频道，未确认的频道请先到「待确认」处理。
       </p>
       {% if (pinned_channels|length) %}
@@ -83,10 +83,6 @@
           <label>包含关键词<input name="include_keywords" value="{{ config.include_keywords|join(', ') }}"></label>
           <label>排除关键词<input name="exclude_keywords" value="{{ config.exclude_keywords|join(', ') }}"></label>
 
-          <label>只要这些网络（逗号分隔，空=不限）<input name="networks" value="{{ config.networks|join(',') }}" placeholder="ipv4, ipv6, iptv"></label>
-          <label>只要这些运营商<input name="carriers" value="{{ config.carriers|join(',') }}" placeholder="telecom, unicom"></label>
-          <label>只要这些区域<input name="regions" value="{{ config.regions|join(',') }}" placeholder="national, CN-GD"></label>
-
           <label>每台最多线路（0 = 不限）<input name="max_streams_per_channel" type="number" min="0" value="{{ config.max_streams_per_channel }}"></label>
           <label>最多频道数<input name="max_channels" type="number" value="{{ config.max_channels if config.max_channels != null else '' }}"></label>
           <label>最低健康分<input name="min_score" type="number" step="0.1" value="{{ config.min_score }}"></label>
@@ -118,7 +114,6 @@
           <label class="check"><input type="checkbox" name="only_adult" value="1" {{ 'checked' if config.only_adult }}> 只要成人频道</label>
           <label class="check"><input type="checkbox" name="require_logo" value="1" {{ 'checked' if config.require_logo }}> 必须有台标</label>
           <label class="check"><input type="checkbox" name="flatten_groups" value="1" {{ 'checked' if config.flatten_groups }}> 扁平化分组</label>
-          <label class="check"><input type="checkbox" name="debug_comment" value="1" {{ 'checked' if config.debug_comment }}> 输出环境注释</label>
         </div>
         <div class="actions" style="margin-top:12px"><button class="btn primary" type="submit">保存规则</button></div>
       </form>
@@ -128,7 +123,7 @@
       <div class="panel-head"><h2>原始配置</h2></div>
       <details>
         <summary>查看 JSON</summary>
-        <pre class="code">{{ profile.config_json }}</pre>
+        <pre class="code">{{ config|tojson }}</pre>
       </details>
     </section>
   </div>
@@ -138,13 +133,6 @@
       <div class="panel-head"><h2>命中预览</h2></div>
       <form method="get" action="/_admin/profiles/{{ profile.slug }}">
         <input type="hidden" name="preview" value="1">
-        <label>按哪个环境预览
-          <select name="viewer_id" data-autosubmit>
-            {% for v in viewers %}
-              <option value="{{ v.id }}" {{ 'selected' if selected_viewer == v.id }}>{{ v.name }}{% if v.is_default %}（默认）{% endif %}</option>
-            {% endfor %}
-          </select>
-        </label>
         <div class="actions" style="margin-top:10px"><button class="btn small primary" type="submit">重新预览</button></div>
       </form>
 
@@ -153,7 +141,6 @@
           <div class="card"><span class="num">{{ preview_stats.channels_emitted }}</span><span class="label">输出频道 / {{ preview_stats.channels_total }}</span></div>
           <div class="card"><span class="num">{{ preview_stats.streams_emitted }}</span><span class="label">输出线路 / {{ preview_stats.streams_total }}</span></div>
         </div>
-        <p class="muted small">环境：{{ viewer_env.label }}</p>
         {% if preview_stats.reasons %}
           <div style="margin-bottom:8px">
             {% for reason, count in preview_stats.reasons.items() %}<span class="badge">{{ reason }} {{ count }}</span> {% endfor %}
@@ -161,7 +148,7 @@
         {% endif %}
         {% if (preview_stats.unavailable|length) %}
           <details>
-            <summary>不可用频道（{{ preview_stats.unavailable_total }}）</summary>
+            <summary>被筛选频道（{{ preview_stats.unavailable_total }}）</summary>
             <ul class="small muted">
               {% for item in preview_stats.unavailable %}<li>{{ item.name }} — {{ item.label }}</li>{% endfor %}
             </ul>
@@ -172,7 +159,7 @@
           <pre class="code">{{ preview_head }}</pre>
         </details>
       {% else %}
-        <p class="muted small">点击"重新预览"查看当前规则在该环境下的输出。</p>
+        <p class="muted small">点击“重新预览”查看当前内容规则的输出，不检测实际播放连通性。</p>
       {% endif %}
     </section>
   </div>

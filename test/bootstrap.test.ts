@@ -178,7 +178,7 @@ for (const automatic of [false, true])
       response = await request('/live?token=' + initial.token);
       assert.equal(response.status, 200);
       assert.equal(await response.text(), '#EXTM3U\n');
-      assert.equal(response.headers.get('x-viewer-source'), 'auto');
+      assert.equal(response.headers.get('x-viewer-source'), null);
       if (automatic) await db.batch(statements(createDefaultBootstrap().sql));
       else await assert.rejects(() => db.batch(statements(initial.sql)));
       assert.equal(
@@ -230,16 +230,16 @@ for (const automatic of [false, true])
       );
       if (automatic) {
         const before = await db.prepare('SELECT * FROM admin_users').first();
-        await db.prepare("UPDATE app_settings SET value='0' WHERE key='ip_lookup_enabled'").run();
+        await db
+          .prepare("INSERT INTO app_settings(key,value) VALUES('default_ua','CustomPlayer')")
+          .run();
         await db.prepare('DELETE FROM subscriptions').run();
         await db.prepare('DELETE FROM profiles').run();
         await db.batch(statements(createDefaultBootstrap().sql));
         assert.deepEqual(await db.prepare('SELECT * FROM admin_users').first(), before);
         assert.equal(
-          await db
-            .prepare("SELECT value FROM app_settings WHERE key='ip_lookup_enabled'")
-            .first('value'),
-          '0',
+          await db.prepare("SELECT value FROM app_settings WHERE key='default_ua'").first('value'),
+          'CustomPlayer',
         );
         assert.equal(await db.prepare('SELECT count(*) FROM subscriptions').first('count(*)'), 0);
         assert.equal(await db.prepare('SELECT count(*) FROM profiles').first('count(*)'), 0);

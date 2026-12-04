@@ -13,16 +13,9 @@ export function createDefaultBootstrap() {
   // OR IGNORE also makes a retry safe if an earlier attempt stopped before the last insert.
   const sql = [
     '-- Automatic first deployment only. Never replace existing users or configuration.',
-    ...[
-      ['db_version', '1'],
-      ['ip_lookup_enabled', '1'],
-      ['ip_network_rules', ''],
-    ].map(
-      ([key, value]) =>
-        `INSERT OR IGNORE INTO app_settings(key,value) SELECT ${literal(key)},${literal(value)} WHERE ${empty};`,
-    ),
+    `INSERT OR IGNORE INTO app_settings(key,value) SELECT 'db_version','1' WHERE ${empty};`,
     `INSERT OR IGNORE INTO profiles(slug,name,config_json) SELECT 'full','全部频道',${literal(JSON.stringify(constants.DEFAULT_PROFILE_CONFIG))} WHERE ${empty};`,
-    `INSERT OR IGNORE INTO subscriptions(name,profile_id,viewer_id,path,access_token,allow_query_override) SELECT '自动识别订阅',id,NULL,'live',${literal(token)},0 FROM profiles WHERE slug='full' AND ${empty};`,
+    `INSERT OR IGNORE INTO subscriptions(name,profile_id,path,access_token) SELECT '全部频道订阅',id,'live',${literal(token)} FROM profiles WHERE slug='full' AND ${empty};`,
     `INSERT INTO admin_users(username,password_hash,must_change_password) SELECT 'admin',${literal(hash)},1 WHERE ${empty};`,
     '',
   ].join('\n');

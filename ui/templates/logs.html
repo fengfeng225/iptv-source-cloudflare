@@ -13,7 +13,7 @@
 <section class="panel">
   {% if (logs|length) %}
   <table>
-    <thead><tr><th>时间</th><th>路径</th><th>请求 IP / 协议</th><th>状态</th><th>有效环境</th><th>原因</th><th>UA</th></tr></thead>
+    <thead><tr><th>时间</th><th>路径</th><th>请求 IP / 协议</th><th>状态</th><th>原因</th><th>UA</th></tr></thead>
     <tbody>
     {% for log in logs %}
       <tr>
@@ -25,8 +25,7 @@
           {% elif log.status == 304 %}<span class="badge">{{ log.status }}</span>
           {% else %}<span class="badge bad">{{ log.status }}</span>{% endif %}
         </td>
-        <td class="small">{{ carrier_names.get(log.detected_carrier, '-') }}<div class="muted">{{ region_names.get(log.detected_region, '-') }}</div></td>
-        <td class="small muted">{{ {'auto':'IP 自动识别','cidr':'网段绑定','viewer':'固定环境','query':'参数覆盖','not_modified':'内容未变更','bad_token':'令牌错误','ip_not_allowed':'白名单拒绝'}.get(log.reason, log.reason or '') }}</td>
+        <td class="small muted">{{ {'ok':'正常输出','not_modified':'内容未变更','bad_token':'令牌错误','ip_not_allowed':'白名单拒绝'}.get(log.reason, '正常输出' if log.status == 200 else log.reason or '') }}</td>
         <td class="small muted" style="max-width:280px">{{ log.user_agent or '' }}</td>
       </tr>
     {% endfor %}

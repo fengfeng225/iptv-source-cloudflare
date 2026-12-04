@@ -146,7 +146,11 @@ for (const mode of ['auto', 'fixed', 'none'])
       mode === 'none' ? null : mode === 'fixed' ? '7' : '4',
     );
     await db.exec('UPDATE viewers SET supports_ipv6=0 WHERE id=1');
-    assert.ok(!(await read()).some((e) => e.name === 'IPv6频道'));
+    assert.deepEqual(
+      await read(),
+      dual,
+      'retired environment settings must not change channel numbers',
+    );
     await db.exec('UPDATE viewers SET supports_ipv6=1 WHERE id=1');
   });
 

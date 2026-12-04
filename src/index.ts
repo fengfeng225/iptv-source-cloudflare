@@ -4,15 +4,7 @@ import type { Env, Variables, Row } from './types';
 import { Store, int, now, json } from './store';
 import { admin } from './admin';
 import { currentUser, equal, sha256, safeReturn, sign } from './security';
-import {
-  clientIP,
-  ipVersion,
-  inspectIP,
-  resolveViewer,
-  viewerFrom,
-  checkIP,
-  parseWhitelist,
-} from './network';
+import { clientIP, ipVersion, checkIP, parseWhitelist } from './network';
 import { normalizePath, renderPlaylist, configFor, contentAllowed, loadRows } from './playlist';
 import { declaredUserAgent, ingestSource, publicFetch, publicURL } from './ingest';
 import { playProxy } from './proxy';
@@ -102,26 +94,12 @@ app.post('/_api/settings/test-ip', async (c) => {
     parsed_ip: result.parsed,
   });
 });
-app.get('/_api/network/detect', async (c) => {
-  const store = c.get('store'),
-    value = c.req.query('ip') ?? clientIP(c.req.raw),
-    online = (await store.setting('ip_lookup_enabled', '1')) === '1';
-  const info = await inspectIP(value, online, c.req.raw),
-    resolved = await resolveViewer(store, {}, c.req.raw, value);
-  return c.json({ ip: info, viewer: resolved.viewer, source: resolved.source });
-});
 app.get('/_api/subscriptions/:id/test', async (c) => {
   const store = c.get('store'),
     sub = await store.one('SELECT * FROM subscriptions WHERE id=?', [int(c.req.param('id'))]);
   if (!sub) return c.json({ detail: 'subscription not found' }, 404);
-  const explicit = c.req.query('viewer_id')
-    ? await store.one('SELECT * FROM viewers WHERE id=?', [int(c.req.query('viewer_id'))])
-    : null;
-  const viewer = explicit
-      ? viewerFrom(explicit)
-      : (await resolveViewer(store, sub, c.req.raw)).viewer,
-    result = await renderPlaylist(store, sub, viewer, true);
-  return c.json({ viewer: viewer.label, stats: result.stats, head: result.text.slice(0, 2000) });
+  const result = await renderPlaylist(store, sub, true);
+  return c.json({ stats: result.stats, head: result.text.slice(0, 2000) });
 });
 app.post('/_api/fetch', async (c) => {
   const store = c.get('store'),
@@ -155,7 +133,7 @@ const playbackSignature = (sub: Row, stream: Row, secret: string) =>
 
 function playbackSource(stream: Row): { url: URL; ua: string } | null {
   const ua = declaredUserAgent(json<Row>(stream.attrs_json, {}));
-  if (!ua || stream.network === 'iptv') return null;
+  if (!ua) return null;
   try {
     return { url: publicURL(stream.url), ua };
   } catch {
@@ -226,14 +204,9 @@ app.on(['GET', 'HEAD'], '/*', async (c) => {
   if (!sub) return c.text('not found', 404);
   const settings = await store.settings(),
     ip = clientIP(c.req.raw);
-  const log = async (
-    status: number,
-    size: number,
-    reason: string,
-    resolved?: Awaited<ReturnType<typeof resolveViewer>>,
-  ) => {
+  const log = async (status: number, size: number, reason: string) => {
     await store.run(
-      'INSERT INTO access_logs(subscription_id,path,ip,user_agent,status,bytes,detected_carrier,detected_ipv6,request_ip_version,detected_region,reason) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+      'INSERT INTO access_logs(subscription_id,path,ip,user_agent,status,bytes,request_ip_version,reason) VALUES(?,?,?,?,?,?,?,?)',
       [
         sub.id,
         path.slice(0, 255),
@@ -241,10 +214,7 @@ app.on(['GET', 'HEAD'], '/*', async (c) => {
         (c.req.header('user-agent') ?? '').slice(0, 500),
         status,
         size,
-        resolved?.viewer.carrier ?? null,
-        resolved?.viewer.supports_ipv6 ? 1 : 0,
         ipVersion(ip),
-        resolved?.viewer.region ?? null,
         reason,
       ],
     );
@@ -265,15 +235,13 @@ app.on(['GET', 'HEAD'], '/*', async (c) => {
     });
   }
   const requestURL = new URL(c.req.url);
-  const resolved = await resolveViewer(store, sub, c.req.raw, undefined, requestURL.searchParams);
   const profile = await store.one('SELECT * FROM profiles WHERE id=?', [sub.profile_id]);
   if (!profile) return c.text('not found', 404);
   sub.profile = profile;
   const secret = c.env.SESSION_SECRET;
-  const ttl = Math.max(0, Math.min(86400, int(sub.cache_ttl ?? profile.cache_ttl, 30))),
-    signature = JSON.stringify({ ...resolved.viewer, id: null, name: null, label: null });
+  const ttl = Math.max(0, Math.min(86400, int(sub.cache_ttl ?? profile.cache_ttl, 30)));
   const cacheKey = new Request(
-    `https://iptv-cache.invalid/${await sha256(JSON.stringify(['playback-v1', sub.id, settings.db_version ?? 1, signature, requestURL.origin, secret ? await sha256(secret) : '']))}`,
+    `https://iptv-cache.invalid/${await sha256(JSON.stringify(['content-v2', sub.id, settings.db_version ?? 1, requestURL.origin, secret ? await sha256(secret) : '']))}`,
   );
   const cached = ttl > 0 ? await caches.default.match(cacheKey) : null;
   let text: string, etag: string;
@@ -281,7 +249,7 @@ app.on(['GET', 'HEAD'], '/*', async (c) => {
     text = await cached.text();
     etag = cached.headers.get('etag')!;
   } else {
-    const result = await renderPlaylist(store, sub, resolved.viewer, false, async (stream) => {
+    const result = await renderPlaylist(store, sub, false, async (stream) => {
       const source = secret?.length >= 32 ? playbackSource(stream) : null;
       if (!source) return stream.url;
       const extension = /\.(m3u8?|ts|mp4|flv)$/i.exec(source.url.pathname)?.[0] ?? '.m3u8';
@@ -304,22 +272,16 @@ app.on(['GET', 'HEAD'], '/*', async (c) => {
     ETag: etag,
     'Cache-Control': sub.access_token ? 'private,no-store' : `private,max-age=${ttl}`,
     'Access-Control-Allow-Origin': '*',
-    'X-Viewer-Carrier': resolved.viewer.carrier,
-    'X-Viewer-Region': resolved.viewer.region,
-    'X-Viewer-IPv4': resolved.viewer.supports_ipv4 ? '1' : '0',
-    'X-Viewer-IPv6': resolved.viewer.supports_ipv6 ? '1' : '0',
-    'X-Viewer-Source': resolved.source,
-    Vary: 'CF-Connecting-IP,CF-Connecting-IPv6',
   });
   const matches = (c.req.header('if-none-match') ?? '')
     .split(',')
     .some((t) => t.trim().replace(/^W\//, '') === etag);
   const size = new TextEncoder().encode(text).length;
   if (matches) {
-    await log(304, 0, 'not_modified', resolved);
+    await log(304, 0, 'not_modified');
     return new Response(null, { status: 304, headers });
   }
-  await log(200, size, resolved.source, resolved);
+  await log(200, size, 'ok');
   if (c.req.method === 'HEAD') {
     headers.set('Content-Length', String(size));
     return new Response(null, { headers });
