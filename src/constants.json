@@ -15,7 +15,6 @@
     "all": "全部",
     "unknown": "未知"
   },
-  "KNOWN_CARRIERS": ["telecom", "unicom", "mobile", "other"],
   "REGIONS": {
     "national": "全国",
     "overseas": "仅国外",
@@ -160,9 +159,6 @@
     "exclude_channel_keys": [],
     "include_keywords": [],
     "exclude_keywords": [],
-    "networks": [],
-    "carriers": [],
-    "regions": [],
     "allow_adult": false,
     "only_adult": false,
     "max_streams_per_channel": 3,
@@ -178,7 +174,6 @@
     "sort": ["group_order", "chno", "name"],
     "max_channels": null,
     "epg_url": null,
-    "line_ending": "lf",
-    "debug_comment": false
+    "line_ending": "lf"
   }
 }

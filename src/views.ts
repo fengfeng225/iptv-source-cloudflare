@@ -59,10 +59,8 @@ const navigation = [
     ],
   ],
   [
-    '网络与系统',
+    '系统管理',
     [
-      ['网络环境', '/_admin/viewers', 'network'],
-      ['访问者识别', '/_admin/network', 'globe'],
       ['访问日志', '/_admin/logs', 'logs'],
       ['系统设置', '/_admin/settings', 'settings'],
     ],
@@ -87,9 +85,7 @@ export function render(
         review: '待确认',
         profiles: '内容视图',
         play: '在线播放',
-        viewers: '网络环境',
         subscriptions: '订阅链接',
-        network: '访问者识别',
         settings: '系统设置',
         change_password: '修改初始密码',
         logs: '访问日志',
@@ -119,7 +115,7 @@ export function render(
     dashboard_cards: [
       ['频道总数', counts.channels, 'tv', '你的统一频道库'],
       ['启用线路', counts.enabled_streams, 'signal', `共 ${counts.streams} 条线路，按规则筛选`],
-      ['订阅链接', counts.subscriptions, 'link', '内容与网络的专属组合'],
+      ['订阅链接', counts.subscriptions, 'link', '按内容视图输出频道'],
       ['今日访问', counts.access_today, 'globe', '播放列表请求记录'],
     ],
     ...context,

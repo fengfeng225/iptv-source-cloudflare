@@ -11,7 +11,6 @@ const TABLES = new Set([
   'channel_aliases',
   'profiles',
   'profile_channels',
-  'viewers',
   'subscriptions',
   'access_logs',
   'sessions',

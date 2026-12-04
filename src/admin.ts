@@ -13,16 +13,7 @@ import {
   sessionToken,
   sha256,
 } from './security';
-import {
-  clientIP,
-  inspectIP,
-  resolveViewer,
-  viewerFrom,
-  compatible,
-  parseWhitelist,
-  checkIP,
-  parseNetworkRules,
-} from './network';
+import { clientIP, parseWhitelist, checkIP } from './network';
 import { configFor, epgURLs, normalizePath, validatePath, renderPlaylist } from './playlist';
 import { ingestSource, normalizeKey, decodePlaylist } from './ingest';
 import { deleteSource } from './sources';
@@ -135,16 +126,13 @@ async function channelRows(store: Store, withStreamLogo = false): Promise<Row[]>
   }));
 }
 async function subscriptions(store: Store): Promise<Row[]> {
-  const [rows, profiles, viewers] = await Promise.all([
+  const [rows, profiles] = await Promise.all([
     store.all('SELECT * FROM subscriptions ORDER BY id'),
     store.all('SELECT * FROM profiles'),
-    store.all('SELECT * FROM viewers'),
   ]);
   return rows.map((r) => ({
     ...r,
-    viewer_id: r.viewer_id ?? null,
     profile: profiles.find((p) => p.id === r.profile_id),
-    viewer: viewers.find((v) => v.id === r.viewer_id) ?? null,
   }));
 }
 async function groupID(store: Store, name: string): Promise<number | null> {
@@ -157,11 +145,8 @@ async function groupID(store: Store, name: string): Promise<number | null> {
 }
 async function refs(store: Store, f: FormData): Promise<Row> {
   const profile = await store.one('SELECT * FROM profiles WHERE id=?', [int(f.get('profile_id'))]);
-  const viewer = f.get('viewer_id')
-    ? await store.one('SELECT * FROM viewers WHERE id=?', [int(f.get('viewer_id'))])
-    : null;
-  if (!profile || (f.get('viewer_id') && !viewer)) throw new Error('内容视图或网络环境不存在');
-  return { profile_id: profile.id, viewer_id: viewer?.id ?? null };
+  if (!profile) throw new Error('内容视图不存在');
+  return { profile_id: profile.id };
 }
 admin.use('*', async (c, next) => {
   const path = c.req.path;
@@ -454,7 +439,6 @@ admin.get('/_admin/channels/:id', async (c) => {
     [channel.id],
   );
   const splitCount = streams.filter((s) => rawGroupDiffers(s, channel.group_name)).length;
-  const viewers = await store.all('SELECT * FROM viewers ORDER BY id');
   return page(c, 'channel_detail.html', {
     channel,
     can_split_groups: splitCount > 0 && splitCount < streams.length,
@@ -463,12 +447,6 @@ admin.get('/_admin/channels/:id', async (c) => {
       source: { name: s.source_name, origin: s.source_origin },
     })),
     groups: await store.all('SELECT * FROM groups ORDER BY sort_order,name'),
-    viewers,
-    matrix: viewers.map((v) => [
-      v,
-      streams.filter((s) => compatible(s, channel, viewerFrom(v)) === 'ok').length,
-      streams.length,
-    ]),
   });
 });
 admin.post('/_admin/channels/:id/split-groups', async (c) => {
@@ -836,14 +814,7 @@ admin.get('/_admin/profiles/:slug', async (c) => {
   const store = c.get('store'),
     profile = await store.one('SELECT * FROM profiles WHERE slug=?', [c.req.param('slug')]);
   if (!profile) throw new Error('内容视图不存在');
-  const viewers = await store.all('SELECT * FROM viewers ORDER BY id'),
-    selected = int(c.req.query('viewer_id'));
-  const viewer = viewerFrom(
-    viewers.find((v) => v.id === selected) ?? viewers.find((v) => v.is_default) ?? null,
-  );
-  const result = c.req.query('preview')
-    ? await renderPlaylist(store, { profile }, viewer, true)
-    : null;
+  const result = c.req.query('preview') ? await renderPlaylist(store, { profile }, true) : null;
   const pinned = await store.all(
     'SELECT c.* FROM channels c JOIN profile_channels pc ON c.id=pc.channel_id WHERE pc.profile_id=? AND pc.include=1 ORDER BY c.name',
     [profile.id],
@@ -881,11 +852,8 @@ admin.get('/_admin/profiles/:slug', async (c) => {
     source_options: sourceOptions,
     epg_urls_text: epgURLs(config.epg_url).join('\n'),
     pinned_channels: pinned,
-    viewers,
-    selected_viewer: selected || null,
     preview_stats: result?.stats,
     preview_head: result?.text.split('\n').slice(0, 25).join('\n') ?? '',
-    viewer_env: viewer,
     groups,
   });
 });
@@ -900,9 +868,6 @@ admin.post('/_admin/profiles/:slug/update', async (c) => {
     'exclude_groups',
     'include_keywords',
     'exclude_keywords',
-    'networks',
-    'carriers',
-    'regions',
     'group_order',
   ]) {
     const values =
@@ -916,13 +881,7 @@ admin.post('/_admin/profiles/:slug/update', async (c) => {
   if (sourceValues.some((v) => !/^[1-9]\d*$/.test(v) || !Number.isSafeInteger(Number(v))))
     throw new Error('来源选择无效，请刷新后重试');
   config.include_source_ids = [...new Set(sourceValues.map(Number))];
-  for (const key of [
-    'allow_adult',
-    'only_adult',
-    'require_logo',
-    'flatten_groups',
-    'debug_comment',
-  ])
+  for (const key of ['allow_adult', 'only_adult', 'require_logo', 'flatten_groups'])
     config[key] = !!checked(f, key);
   for (const key of ['max_streams_per_channel', 'start_chno', 'numbering_step'])
     config[key] = int(f.get(key), Number(config[key]));
@@ -1043,62 +1002,11 @@ admin.post('/_admin/profiles/:slug/delete', async (c) => {
   return redirect(c, '/_admin/profiles', '内容视图已删除');
 });
 
-admin.get('/_admin/viewers', async (c) =>
-  page(c, 'viewers.html', {
-    viewers: await c.get('store').all('SELECT * FROM viewers ORDER BY id'),
-  }),
-);
-function viewerFields(f: FormData): Row {
-  const name = text(f, 'name');
-  if (!name) throw new Error('环境名称不能为空');
-  const carrier = text(f, 'carrier', 'unknown'),
-    region = text(f, 'region', 'national');
-  if (![...constants.CARRIERS, 'unknown'].includes(carrier) || !(region in constants.REGIONS))
-    throw new Error('运营商或地区参数无效');
-  return {
-    name,
-    carrier,
-    region,
-    notes: text(f, 'notes') || null,
-    supports_ipv4: checked(f, 'supports_ipv4'),
-    supports_ipv6: checked(f, 'supports_ipv6'),
-    supports_iptv: checked(f, 'supports_iptv'),
-    updated_at: now(),
-  };
-}
-admin.post('/_admin/viewers/add', async (c) => {
-  const row = viewerFields(await data(c)),
-    store = c.get('store');
-  await store.write([store.insert('viewers', row)]);
-  return redirect(c, '/_admin/viewers', '网络环境已添加');
-});
-admin.post('/_admin/viewers/:id/update', async (c) => {
-  const f = await data(c),
-    row = viewerFields(f),
-    store = c.get('store'),
-    statements: D1PreparedStatement[] = [];
-  if (checked(f, 'is_default')) statements.push(store.statement('UPDATE viewers SET is_default=0'));
-  statements.push(
-    store.update('viewers', int(c.req.param('id')), {
-      ...row,
-      is_default: checked(f, 'is_default'),
-    }),
-  );
-  await store.write(statements);
-  return redirect(c, '/_admin/viewers', '网络环境已保存');
-});
-admin.post('/_admin/viewers/:id/delete', async (c) => {
-  const store = c.get('store');
-  await store.write([store.statement('DELETE FROM viewers WHERE id=?', [int(c.req.param('id'))])]);
-  return redirect(c, '/_admin/viewers', '网络环境已删除');
-});
-
 async function subscriptionPage(c: C, extra: Row = {}) {
   const store = c.get('store');
   return page(c, 'subscriptions.html', {
     subscriptions: await subscriptions(store),
     profiles: await store.all('SELECT * FROM profiles ORDER BY name'),
-    viewers: await store.all('SELECT * FROM viewers ORDER BY name'),
     ...extra,
   });
 }
@@ -1113,7 +1021,6 @@ async function subscriptionFields(store: Store, f: FormData): Promise<Row> {
     path: normalizePath(path),
     access_token: text(f, 'access_token') || null,
     cache_ttl: Math.max(0, int(f.get('cache_ttl'), 30)),
-    allow_query_override: checked(f, 'allow_query_override'),
     updated_at: now(),
   };
 }
@@ -1145,81 +1052,26 @@ admin.get('/_admin/subscriptions/:id/test', async (c) => {
   const store = c.get('store'),
     sub = await one(c, 'subscriptions', c.req.param('id'));
   if (!sub) throw new Error('订阅不存在');
-  const explicit = c.req.query('viewer_id')
-    ? await one(c, 'viewers', c.req.query('viewer_id'))
-    : null;
-  const viewer = explicit
-      ? viewerFrom(explicit)
-      : (await resolveViewer(store, sub, c.req.raw)).viewer,
-    result = await renderPlaylist(store, sub, viewer, true);
+  const result = await renderPlaylist(store, sub, true);
   return subscriptionPage(c, {
     test_subscription: sub,
     test_stats: result.stats,
     test_head: result.text.split('\n').slice(0, 40).join('\n'),
-    test_viewer: viewer,
   });
 });
 
 admin.get('/_admin/play', async (c) => {
   const store = c.get('store'),
-    profiles = await store.all('SELECT * FROM profiles WHERE enabled=1 ORDER BY id'),
-    viewers = await store.all('SELECT * FROM viewers ORDER BY id');
-  const profile = profiles.find((p) => p.slug === c.req.query('profile')) ?? profiles[0],
-    viewer =
-      viewers.find((v) => v.id === int(c.req.query('viewer_id'))) ??
-      viewers.find((v) => v.is_default) ??
-      viewers[0];
-  const viewerEnv = viewer
-    ? viewerFrom(viewer)
-    : (await resolveViewer(store, {}, c.req.raw)).viewer;
-  const result = profile ? await renderPlaylist(store, { profile }, viewerEnv) : null;
+    profiles = await store.all('SELECT * FROM profiles WHERE enabled=1 ORDER BY id');
+  const profile = profiles.find((p) => p.slug === c.req.query('profile')) ?? profiles[0];
+  const result = profile ? await renderPlaylist(store, { profile }) : null;
   return page(c, 'play.html', {
     profiles,
     selected_profile: profile ?? null,
-    viewers,
-    selected_viewer: viewer?.id ?? null,
-    viewer_env: viewerEnv,
     play_channels: result?.channels ?? [],
     stats: result?.stats ?? null,
     play_proxy_enabled: c.env.ENABLE_PLAY_PROXY === 'true',
   });
-});
-admin.get('/_admin/network', async (c) => {
-  const store = c.get('store'),
-    candidate = (c.req.query('ip') ?? '').trim() || clientIP(c.req.raw),
-    run = new URL(c.req.url).searchParams.has('ip'),
-    settings = await store.settings();
-  const online = settings.ip_lookup_enabled !== '0',
-    info = await inspectIP(candidate, run && online, c.req.raw),
-    selected = c.req.query('subscription_id')
-      ? await one(c, 'subscriptions', c.req.query('subscription_id'))
-      : null;
-  const resolved = run ? await resolveViewer(store, selected ?? {}, c.req.raw, candidate) : null,
-    result = selected && resolved ? await renderPlaylist(store, selected, resolved.viewer) : null;
-  return page(c, 'network.html', {
-    info,
-    resolved,
-    result,
-    candidate,
-    request_ip: clientIP(c.req.raw),
-    lookup_enabled: online,
-    network_rules: settings.ip_network_rules ?? '',
-    viewers: await store.all('SELECT * FROM viewers ORDER BY name'),
-    subscriptions: await subscriptions(store),
-    selected,
-  });
-});
-admin.post('/_admin/network/settings', async (c) => {
-  const store = c.get('store'),
-    f = await data(c),
-    rules = text(f, 'ip_network_rules'),
-    { errors } = parseNetworkRules(rules, await store.all('SELECT * FROM viewers'));
-  if (errors.length) throw new Error(errors.join('；'));
-  await store.write([
-    store.settingStatement('ip_network_rules', rules),
-    store.settingStatement('ip_lookup_enabled', checked(f, 'ip_lookup_enabled')),
-  ]);
-  return redirect(c, '/_admin/network', '网络识别设置已保存');
 });
 async function settingsPage(c: C, extra: Row = {}) {
   const settings = await c.get('store').settings(),
