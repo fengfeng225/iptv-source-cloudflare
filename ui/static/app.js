@@ -34,8 +34,71 @@ document.addEventListener("submit", (event) => {
     form.getAttribute("data-confirm");
   if (confirmText && !window.confirm(confirmText)) {
     event.preventDefault();
+    return;
+  }
+  if (form.matches("[data-profile-channel-picker]")) {
+    event.preventDefault();
+    const modal = form.closest(".modal");
+    if (!modal._channels) return;
+    const selected = new Set([...form.querySelectorAll('input[name="channel_ids"]:checked')].map(box => box.value));
+    const container = document.querySelector("[data-profile-channels]");
+    container.replaceChildren();
+    for (const channel of modal._channels.filter(channel => selected.has(String(channel.id)))) {
+      const chip = document.createElement("span");
+      chip.className = "chip";
+      const name = document.createElement("span");
+      name.textContent = channel.name;
+      const input = document.createElement("input");
+      input.type = "hidden";
+      input.name = "channel_ids";
+      input.value = channel.id;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "chip-x";
+      remove.setAttribute("data-profile-channel-remove", "");
+      remove.title = `移除${channel.name}`;
+      remove.textContent = "×";
+      chip.append(name, input, remove);
+      container.append(chip);
+    }
+    updateProfileChannelSelection();
+    closeModal(modal);
+    return;
+  }
+  const pending = event.submitter?.closest("[data-submit-pending]");
+  if (pending) {
+    if (form.dataset.submitting) {
+      event.preventDefault();
+      return;
+    }
+    form.dataset.submitting = "true";
+    pending.disabled = true;
+    pending.textContent = pending.dataset.submitPending;
   }
 });
+
+function updateProfileChannelSelection() {
+  const container = document.querySelector("[data-profile-channels]");
+  if (!container) return;
+  const selected = container.querySelectorAll('input[name="channel_ids"]').length;
+  document.querySelector("[data-profile-channels-empty]").hidden = selected > 0;
+  document.querySelector("[data-profile-clear-row]").hidden = selected === 0;
+}
+
+function randomAccessToken() {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  let token;
+  do {
+    token = "";
+    while (token.length < 32) {
+      for (const byte of crypto.getRandomValues(new Uint8Array(64))) {
+        if (byte < 248) token += alphabet[byte % alphabet.length];
+        if (token.length === 32) break;
+      }
+    }
+  } while (!/[A-Za-z]/.test(token) || !/[0-9]/.test(token));
+  return token;
+}
 
 function selectedMultiOptions(select) {
   return [...select.querySelectorAll(".multi-select-option")].filter(
@@ -162,6 +225,30 @@ document.addEventListener("keydown", (event) => {
 });
 
 document.addEventListener("click", async (event) => {
+  const tokenButton = event.target.closest("[data-generate-token]");
+  if (tokenButton) {
+    const input = tokenButton.closest(".input-action").querySelector('input[name="access_token"]');
+    try {
+      input.value = randomAccessToken();
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      input.focus();
+    } catch {
+      showToast("生成失败，请刷新页面后重试");
+    }
+    return;
+  }
+  const removeChannel = event.target.closest("[data-profile-channel-remove]");
+  if (removeChannel) {
+    removeChannel.closest(".chip").remove();
+    updateProfileChannelSelection();
+    return;
+  }
+  if (event.target.closest("[data-profile-channels-clear]")) {
+    document.querySelector("[data-profile-channels]").replaceChildren();
+    updateProfileChannelSelection();
+    return;
+  }
   document.querySelectorAll("[data-multi-select][open]").forEach(select => {
     if (!select.contains(event.target)) select.open = false;
   });
@@ -375,6 +462,9 @@ async function loadChannelOptions(modal) {
   const list = modal.querySelector("#channel-list");
   const count = modal.querySelector("#channel-count");
   if (!list) return;
+  modal._channels = null;
+  const apply = modal.querySelector('[data-profile-channel-picker] button[type="submit"]');
+  if (apply) apply.disabled = true;
   list.innerHTML = '<p class="muted small">加载中…</p>';
   if (count) count.textContent = "";
   modal.querySelectorAll(".channel-option").forEach((row) => row.remove());
@@ -406,7 +496,12 @@ async function loadChannelOptions(modal) {
     return;
   }
 
-  const selected = new Set((data.selected || []).map(String));
+  const pendingChannels = document.querySelector("[data-profile-channels]");
+  const selected = new Set(pendingChannels
+    ? [...pendingChannels.querySelectorAll('input[name="channel_ids"]')].map(input => input.value)
+    : (data.selected || []).map(String));
+  modal._channels = data.channels || [];
+  if (apply) apply.disabled = false;
   list.innerHTML = "";
   if (!data.channels || !data.channels.length) {
     const note = document.createElement("p");

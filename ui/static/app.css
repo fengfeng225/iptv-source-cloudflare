@@ -133,6 +133,9 @@ textarea { min-height: 95px; resize: vertical; font-family: var(--mono); line-he
 .form-grid .span-2 { grid-column: span 2; }
 .form-grid .span-all { grid-column: 1 / -1; }
 .form-row { display: flex; gap: 12px; align-items: end; flex-wrap: wrap; }
+.input-action { display: flex; align-items: stretch; gap: 8px; margin-top: 6px; }
+.input-action input { min-width: 0; flex: 1; margin-top: 0; }
+.input-action .btn { flex: none; white-space: nowrap; }
 .pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; border-top: 1px solid var(--border); padding-top: 18px; margin-top: 18px; }
 .pagination-links, .pagination-form { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .pagination-links [aria-current] { cursor: default; }
