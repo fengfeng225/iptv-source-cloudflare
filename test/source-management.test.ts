@@ -394,3 +394,75 @@ test('profile source choices exclude missing feeds and reject stale submissions 
     await mf.dispose();
   }
 });
+
+test('retained source choices require catalog channels and disappear after the last line is deleted', async () => {
+  const { mf, db, request, post } = await fixture();
+  try {
+    await db.exec(`INSERT INTO sources(id,name,origin,format) VALUES(1,'正常空源','inline','m3u'),(2,'空的保留来源','manual','retained'),(3,'有正式频道的保留来源','manual','retained'),(4,'只有待确认的保留来源','manual','retained');
+      INSERT INTO channels(id,key,name,reviewed) VALUES(1,'retained-channel','保留频道',1),(2,'retained-line','线路频道',1);
+      INSERT INTO pending_channels(id,key,name) VALUES(1,'retained-pending','待确认频道');
+      INSERT INTO streams(id,source_id,channel_id,pending_channel_id,fingerprint,url) VALUES(1,3,1,NULL,'retained-channel','https://example.com/retained.m3u8'),(2,4,NULL,1,'retained-pending','https://example.com/pending.m3u8'),(3,3,2,NULL,'retained-line','https://example.com/line.m3u8');
+      INSERT INTO profiles(id,slug,name,config_json) VALUES(1,'retained','保留来源测试','{"include_source_ids":[3]}'),(2,'empty-retained','空保留来源测试','{"include_source_ids":[2]}');
+      INSERT INTO subscriptions(name,profile_id,path,cache_ttl) VALUES('保留来源测试',1,'retained-live',0);`);
+    const choices = () => request('/_admin/profiles/retained').then((r) => r.text());
+    const option = (id: number) => new RegExp(`name="include_source_ids" value="${id}"`);
+    const before = await choices();
+    assert.match(before, option(1), 'regular feeds stay selectable before importing channels');
+    assert.doesNotMatch(before, option(2), 'empty retained source rows are not choices');
+    assert.match(before, option(3), 'retained catalog lines remain selectable');
+    assert.doesNotMatch(
+      before,
+      option(4),
+      'pending-only retained lines cannot enter subscriptions',
+    );
+    assert.match(await (await request('/_admin/review?source_id=4')).text(), /待确认频道/);
+
+    await post('/_admin/channels/1/delete');
+    assert.match(await choices(), option(3), 'another catalog line keeps the choice available');
+    await post('/_admin/streams/3/delete');
+    const after = await choices();
+    assert.doesNotMatch(after, option(3), 'deleting the last line removes the retained choice');
+    assert.match(after, /来源已失效/);
+    assert.match(after, /请选择有效来源/);
+    const saved = await db
+      .prepare('SELECT config_json FROM profiles WHERE id=1')
+      .first('config_json');
+    assert.deepEqual(JSON.parse(saved as string).include_source_ids, [3]);
+    assert.doesNotMatch(await (await request('/retained-live')).text(), /#EXTINF/);
+
+    for (const id of ['2', '3', '4']) {
+      const response = await post('/_admin/profiles/retained/update', {
+        name: '无效保留来源',
+        include_source_ids: id,
+      });
+      assert.ok(
+        new URL(response.headers.get('location')!, 'http://localhost').searchParams.get('err'),
+      );
+      assert.equal(
+        await db.prepare('SELECT config_json FROM profiles WHERE id=1').first('config_json'),
+        saved,
+      );
+    }
+    const implicit = await post('/_admin/profiles/retained/update', { name: '不能静默放宽' });
+    assert.ok(
+      new URL(implicit.headers.get('location')!, 'http://localhost').searchParams.get('err'),
+    );
+    const explicit = await post('/_admin/profiles/retained/update', {
+      name: '明确移除限制',
+      clear_missing_sources: '1',
+    });
+    assert.equal(
+      new URL(explicit.headers.get('location')!, 'http://localhost').searchParams.get('err'),
+      null,
+    );
+
+    await post('/_admin/review/1/confirm');
+    assert.match(
+      await choices(),
+      option(4),
+      'confirming retained pending channels restores the choice',
+    );
+  } finally {
+    await mf.dispose();
+  }
+});
