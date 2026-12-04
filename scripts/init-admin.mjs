@@ -24,9 +24,9 @@ export function createBootstrap({
     '-- PRIVATE: initialize a new empty database after applying migrations.',
     '-- Repeating this import must fail rather than reset an existing administrator.',
     `INSERT INTO admin_users(username,password_hash,must_change_password) VALUES(${literal(username)},${literal(hash)},1);`,
-    "INSERT INTO app_settings(key,value) VALUES('db_version','1'),('ip_lookup_enabled','1'),('ip_network_rules','');",
+    "INSERT INTO app_settings(key,value) VALUES('db_version','1');",
     `INSERT INTO profiles(id,slug,name,config_json) VALUES(1,'full','全部频道',${literal(JSON.stringify(constants.DEFAULT_PROFILE_CONFIG))});`,
-    `INSERT INTO subscriptions(name,profile_id,viewer_id,path,access_token,allow_query_override) VALUES('自动识别订阅',1,NULL,'live',${literal(token)},0);`,
+    `INSERT INTO subscriptions(name,profile_id,path,access_token) VALUES('全部频道订阅',1,'live',${literal(token)});`,
     '',
   ].join('\n');
   return { username, password, token, hash, sql };
