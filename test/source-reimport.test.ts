@@ -139,7 +139,7 @@ test('reimporting deleted feeds reuses line IDs and preserves manual channel and
       .prepare('UPDATE channels SET enabled=0,reviewed=1,logo=NULL,chno=89,notes=? WHERE id=?')
       .bind('手动停用的空频道', originalStreams[2].channel_id)
       .run();
-    await db.exec(`INSERT INTO profiles(id,slug,name) VALUES(1,'test','测试');
+    await db.exec(`INSERT INTO profiles(id,slug,name,config_json) VALUES(1,'test','测试','{"include_source_ids":[${sourceID}]}');
       INSERT INTO profile_channels(profile_id,channel_id,chno_override,sort_override,include) VALUES(1,${channelID},99,4,1);
       INSERT INTO channel_aliases(channel_id,alias,alias_norm) VALUES(${channelID},'手动别名','manual-alias');
       INSERT INTO sources(id,name,origin,format) VALUES(100,'手动线路','manual','single'),(101,'其他正在使用的源','inline','m3u');`);
@@ -189,15 +189,35 @@ test('reimporting deleted feeds reuses line IDs and preserves manual channel and
       );
       assert.equal(await scalar('SELECT count(*) n FROM streams'), 5);
     };
+    const selectedSources = async () =>
+      JSON.parse(
+        (await db
+          .prepare('SELECT config_json FROM profiles WHERE id=1')
+          .first('config_json')) as string,
+      ).include_source_ids;
     for (let round = 0; round < 3; round++) {
       const oldID = sourceID;
       await post(`/_admin/sources/${oldID}/delete`);
+      const retainedID = (await db
+        .prepare('SELECT source_id FROM streams WHERE id=?')
+        .bind(streamID)
+        .first('source_id')) as number;
+      assert.deepEqual(
+        await selectedSources(),
+        [retainedID],
+        'deleting a feed transfers its content-view selection',
+      );
       await assertPreserved();
       sourceID = await add(playlist(true));
       assert.notEqual(sourceID, oldID);
       await ingest(sourceID);
       await ingest(sourceID);
       await assertPreserved();
+      assert.deepEqual(
+        await selectedSources(),
+        [sourceID],
+        'reimporting a feed keeps content views linked to its lines',
+      );
       assert.deepEqual(
         (await rows(`SELECT id FROM streams WHERE source_id=${sourceID} ORDER BY id`)).map(
           (s) => s.id,
@@ -212,10 +232,16 @@ test('reimporting deleted feeds reuses line IDs and preserves manual channel and
     }
     // A partial reimport keeps absent retained lines available; a later full refresh reclaims them.
     await post(`/_admin/sources/${sourceID}/delete`);
+    const partialRetained = (await selectedSources())[0];
     sourceID = await add(playlist(true, true));
     await ingest(sourceID);
     await assertPreserved();
     assert.equal(await scalar(`SELECT count(*) n FROM streams WHERE source_id=${sourceID}`), 1);
+    assert.deepEqual(
+      await selectedSources(),
+      [partialRetained, sourceID],
+      'partial reimports retain both remaining and reclaimed lines',
+    );
     assert.equal(
       await scalar(
         "SELECT count(*) n FROM streams s JOIN sources src ON src.id=s.source_id WHERE src.format='retained'",
@@ -228,6 +254,11 @@ test('reimporting deleted feeds reuses line IDs and preserves manual channel and
       .run();
     await ingest(sourceID);
     await assertPreserved();
+    assert.deepEqual(
+      await selectedSources(),
+      [sourceID],
+      'a full reimport removes the empty retained selection',
+    );
     // Ambiguous retained ownership must fail atomically rather than create duplicates or lose edits.
     await post(`/_admin/sources/${sourceID}/delete`);
     await db.exec(
@@ -247,9 +278,32 @@ test('reimporting deleted feeds reuses line IDs and preserves manual channel and
       )
       .run();
     const beforeAmbiguity = await rows('SELECT * FROM streams ORDER BY id');
+    const beforeSelection = await selectedSources();
     sourceID = await add(playlist(true));
     await ingest(sourceID, true);
     assert.deepEqual(await rows('SELECT * FROM streams ORDER BY id'), beforeAmbiguity);
+    assert.deepEqual(await selectedSources(), beforeSelection);
+    await db
+      .prepare(
+        'UPDATE streams SET url=?,raw_name=?,attrs_json=?,group_title_raw=NULL WHERE source_id=200',
+      )
+      .bind('https://example.com/c.m3u8', '另一份保留线路', '{}')
+      .run();
+    await db
+      .prepare('UPDATE profiles SET config_json=? WHERE id=1')
+      .bind(JSON.stringify({ include_source_ids: [...beforeSelection, 200] }))
+      .run();
+    await db
+      .prepare('UPDATE sources SET inline_text=? WHERE id=?')
+      .bind(playlist(true) + '#EXTINF:-1,另一份保留线路\nhttps://example.com/c.m3u8\n', sourceID)
+      .run();
+    await ingest(sourceID);
+    assert.deepEqual(
+      await selectedSources(),
+      [sourceID],
+      'multiple retained owners map to one deduplicated source selection',
+    );
+    assert.equal(await scalar("SELECT count(*) n FROM sources WHERE format='retained'"), 0);
   } finally {
     await mf.dispose();
   }
