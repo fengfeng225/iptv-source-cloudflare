@@ -72,8 +72,14 @@
           <label>缓存秒数<input name="cache_ttl" type="number" value="{{ profile.cache_ttl }}"></label>
 
           <div class="span-all">
-            {{ multiSelect('include_source_ids', '只输出这些来源的线路', source_options, config.include_source_ids, '全部来源') }}
+            {{ multiSelect('include_source_ids', '只输出这些来源的线路', source_options, config.include_source_ids, '请选择有效来源' if (missing_source_ids|length) and not has_valid_source_selection else '全部来源') }}
             <p class="hint">不选表示不限来源。选择一个来源后，合并频道只输出该来源的线路，其他来源独有的频道不会输出。</p>
+            {% if (missing_source_ids|length) %}
+            <div class="notice" role="status">
+              <p>原选择中的 {{ missing_source_ids|length }} 个来源已失效，已从选项中移除。请选择有效来源后保存，或明确选择不限来源。</p>
+              <label class="check"><input type="checkbox" name="clear_missing_sources" value="1"> 未选择有效来源时，移除失效限制并改为不限来源</label>
+            </div>
+            {% endif %}
           </div>
           <div class="span-all group-selection-row">
             {{ multiSelect('include_groups', '包含分组', group_options, config.include_groups, '全部分组') }}

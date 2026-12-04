@@ -17,6 +17,7 @@ import { clientIP, parseWhitelist, checkIP } from './network';
 import { configFor, epgURLs, normalizePath, validatePath, renderPlaylist } from './playlist';
 import { ingestSource, normalizeKey, decodePlaylist } from './ingest';
 import { deleteSource } from './sources';
+import { withCatalogLock } from './catalog-lock';
 import {
   pendingRows,
   reviewLines,
@@ -838,9 +839,9 @@ admin.get('/_admin/profiles/:slug', async (c) => {
     value: s.id,
     label: s.name + (s.enabled ? '' : '（已停用）'),
   }));
-  for (const id of config.include_source_ids)
-    if (!sources.some((s) => s.id === id))
-      sourceOptions.push({ value: id, label: `已删除来源 #${id}` });
+  const missingSourceIDs = config.include_source_ids.filter(
+    (id: number) => !sources.some((s) => s.id === id),
+  );
   const orderedGroups = [
     ...new Set<string>([...config.group_order, ...groupOptions.map((g) => g.value)]),
   ];
@@ -850,6 +851,10 @@ admin.get('/_admin/profiles/:slug', async (c) => {
     group_options: groupOptions,
     ordered_group_options: orderedGroups.map((name) => groupOptions.find((g) => g.value === name)!),
     source_options: sourceOptions,
+    missing_source_ids: missingSourceIDs,
+    has_valid_source_selection: config.include_source_ids.some((id: number) =>
+      sources.some((s) => s.id === id),
+    ),
     epg_urls_text: epgURLs(config.epg_url).join('\n'),
     pinned_channels: pinned,
     preview_stats: result?.stats,
@@ -892,14 +897,28 @@ admin.post('/_admin/profiles/:slug/update', async (c) => {
     : 'fixed';
   config.line_ending = text(f, 'line_ending') === 'crlf' ? 'crlf' : 'lf';
   config.epg_url = epgURLs(f.get('epg_url')).join(',') || null;
-  await store.write([
-    store.update('profiles', profile.id, {
-      name: text(f, 'name') || profile.slug,
-      config_json: JSON.stringify(config),
-      cache_ttl: Math.max(0, int(f.get('cache_ttl'), 30)),
-      updated_at: now(),
-    }),
-  ]);
+  await withCatalogLock(store, async () => {
+    const sources = await store.all('SELECT id FROM sources');
+    if (config.include_source_ids.some((id: number) => !sources.some((s) => s.id === id)))
+      throw new Error('所选来源不存在或已删除，请刷新页面后重新选择');
+    const current = await store.one('SELECT config_json FROM profiles WHERE id=?', [profile.id]);
+    if (!current) throw new Error('内容视图不存在');
+    const previousIDs = configFor(current).include_source_ids;
+    if (
+      !config.include_source_ids.length &&
+      previousIDs.some((id: number) => !sources.some((s) => s.id === id)) &&
+      !checked(f, 'clear_missing_sources')
+    )
+      throw new Error('原选择的来源已失效，请重新选择；如需不限来源，请明确勾选移除失效来源限制');
+    await store.write([
+      store.update('profiles', profile.id, {
+        name: text(f, 'name') || profile.slug,
+        config_json: JSON.stringify(config),
+        cache_ttl: Math.max(0, int(f.get('cache_ttl'), 30)),
+        updated_at: now(),
+      }),
+    ]);
+  });
   return redirect(c, `/_admin/profiles/${profile.slug}`, '内容视图已保存');
 });
 admin.get('/_admin/profiles/:slug/channel-options', async (c) => {
