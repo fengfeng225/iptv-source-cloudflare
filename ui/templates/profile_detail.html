@@ -20,21 +20,23 @@
   </details>
 </div>
 {% endmacro %}
-{% block title %}{{ profile.name }} · IPTV 管理{% endblock %}
+{% block title %}{{ '新建内容视图' if creating else profile.name }} · IPTV 管理{% endblock %}
 {% block content %}
 <div class="page-head">
   <div>
-    <h1>{{ profile.name }}</h1>
-    <div class="muted small mono">slug: {{ profile.slug }}</div>
+    <h1>{{ '新建内容视图' if creating else profile.name }}</h1>
+    {% if creating %}<div class="muted small">配置频道和筛选规则后，一次保存即可创建。</div>{% else %}<div class="muted small mono">slug: {{ profile.slug }}</div>{% endif %}
   </div>
   <div class="actions">
     <a class="btn small" href="/_admin/profiles">返回</a>
-    <a class="btn small" href="/_admin/subscriptions">创建订阅链接</a>
+    {% if not creating %}<a class="btn small" href="/_admin/subscriptions">创建订阅链接</a>{% endif %}
   </div>
 </div>
 
 <div class="split">
-  <div class="stack">
+  <form class="stack" id="profile-form" method="post" action="{{ '/_admin/profiles/add' if creating else '/_admin/profiles/' + profile.slug + '/update' }}">
+    <input type="hidden" name="group_selection_mode" value="multiple">
+    <input type="hidden" name="channel_selection_mode" value="multiple">
     <section class="panel">
       <div class="panel-head">
         <h2>指定频道 <span class="badge accent">最高优先级</span></h2>
@@ -44,30 +46,24 @@
         设置后只输出选中的频道，下面的分组、关键词等规则不再参与；来源选择、手动排除和成人内容开关仍然生效。清空后恢复分组规则。
         只列出已确认的频道，未确认的频道请先到「待确认」处理。
       </p>
-      {% if (pinned_channels|length) %}
-        <div class="chip-list">
+        <div class="chip-list" data-profile-channels>
           {% for channel in pinned_channels %}
             <span class="chip">
               <span>{{ channel.name }}</span>
-              <form class="inline" method="post" action="/_admin/profiles/{{ profile.slug }}/channels/{{ channel.id }}/remove">
-                <button class="chip-x" type="submit" title="移除">×</button>
-              </form>
+              <input type="hidden" name="channel_ids" value="{{ channel.id }}">
+              <button class="chip-x" type="button" data-profile-channel-remove title="移除{{ channel.name }}">×</button>
             </span>
           {% endfor %}
         </div>
-        <form method="post" action="/_admin/profiles/{{ profile.slug }}/channels/clear" data-confirm="清空指定频道并恢复分组规则？" style="margin-top:12px">
-          <button class="btn small danger" type="submit">清空指定频道</button>
-        </form>
-      {% else %}
-        <p class="muted small" style="margin-bottom:0">当前没有指定频道，使用分组/关键词规则过滤。</p>
-      {% endif %}
+        <div style="margin-top:12px" data-profile-clear-row {% if not (pinned_channels|length) %}hidden{% endif %}><button class="btn small danger" type="button" data-profile-channels-clear>清空指定频道</button></div>
+        <p class="muted small" style="margin-bottom:0" data-profile-channels-empty {% if (pinned_channels|length) %}hidden{% endif %}>当前没有指定频道，使用分组/关键词规则过滤。</p>
+        <p class="hint">频道选择与下方规则一起保存后生效。</p>
     </section>
 
     <section class="panel">
       <div class="panel-head"><h2>规则</h2></div>
-      <form method="post" action="/_admin/profiles/{{ profile.slug }}/update">
-        <input type="hidden" name="group_selection_mode" value="multiple">
         <div class="form-grid">
+          {% if creating %}<label>标识（slug）<input name="slug" placeholder="例如 shandong-mobile" pattern="[A-Za-z0-9_-]{1,64}" maxlength="64" required><span class="hint">唯一代号，可用字母、数字、下划线和短横线。</span></label>{% endif %}
           <label>名称<input name="name" value="{{ profile.name }}" required></label>
           <label>缓存秒数<input name="cache_ttl" type="number" value="{{ profile.cache_ttl }}"></label>
 
@@ -121,8 +117,7 @@
           <label class="check"><input type="checkbox" name="require_logo" value="1" {{ 'checked' if config.require_logo }}> 必须有台标</label>
           <label class="check"><input type="checkbox" name="flatten_groups" value="1" {{ 'checked' if config.flatten_groups }}> 扁平化分组</label>
         </div>
-        <div class="actions" style="margin-top:12px"><button class="btn primary" type="submit">保存规则</button></div>
-      </form>
+        <div class="actions" style="margin-top:12px"><button class="btn primary" type="submit">{{ '创建内容视图' if creating else '保存内容视图' }}</button></div>
     </section>
 
     <section class="panel">
@@ -132,11 +127,12 @@
         <pre class="code">{{ config|tojson }}</pre>
       </details>
     </section>
-  </div>
+  </form>
 
   <div class="stack">
     <section class="panel">
       <div class="panel-head"><h2>命中预览</h2></div>
+      {% if creating %}<p class="muted small">创建内容视图后可预览输出的频道和线路。</p>{% else %}
       <form method="get" action="/_admin/profiles/{{ profile.slug }}">
         <input type="hidden" name="preview" value="1">
         <div class="actions" style="margin-top:10px"><button class="btn small primary" type="submit">重新预览</button></div>
@@ -167,17 +163,18 @@
       {% else %}
         <p class="muted small">点击“重新预览”查看当前内容规则的输出，不检测实际播放连通性。</p>
       {% endif %}
+      {% endif %}
     </section>
   </div>
 </div>
 
-<div class="modal" id="channel-modal" hidden data-options-url="/_admin/profiles/{{ profile.slug }}/channel-options">
+<div class="modal" id="channel-modal" hidden data-options-url="{{ '/_admin/profiles/create/channel-options' if creating else '/_admin/profiles/' + profile.slug + '/channel-options' }}">
   <div class="modal-backdrop" data-modal-close></div>
   <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="channel-modal-title">
     <div class="modal-head">
       <div>
         <h2 id="channel-modal-title">选择指定频道</h2>
-        <p class="muted small" style="margin:0">只列出已确认的频道。保存后只输出勾选的频道。</p>
+        <p class="muted small" style="margin:0">只列出已确认的频道。应用选择后，点击页面上的保存按钮生效。</p>
       </div>
       <button type="button" class="btn small" data-modal-close>关闭</button>
     </div>
@@ -185,7 +182,7 @@
       <input id="channel-search" type="search" placeholder="搜索台号 / 频道名 / key / 分组" autocomplete="off">
       <span class="muted small nowrap" id="channel-count"></span>
     </div>
-    <form method="post" action="/_admin/profiles/{{ profile.slug }}/channels" id="channel-form">
+    <form id="channel-form" data-profile-channel-picker>
       <div class="modal-list" id="channel-list">
         <p class="muted small">加载中…</p>
       </div>
@@ -193,7 +190,7 @@
         <span class="muted small">不勾选任何频道 = 清空指定频道，恢复分组规则。</span>
         <div class="actions">
           <button type="button" class="btn" data-modal-close>取消</button>
-          <button type="submit" class="btn primary">保存指定频道</button>
+          <button type="submit" class="btn primary">应用选择</button>
         </div>
       </div>
     </form>

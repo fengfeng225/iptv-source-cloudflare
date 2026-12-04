@@ -58,7 +58,7 @@ function page(c: C, name: string, context: Row = {}) {
 }
 const one = (c: C, table: string, id: unknown) =>
   c.get('store').one(`SELECT * FROM ${table} WHERE id=?`, [int(id)]);
-const pageSizes = [20, 50, 100, 200];
+const pageSizes = [20, 50, 100, 200, 500, 1000];
 function pagination(c: C, total: number, defaultSize: number) {
   const requested = Number(c.req.query('per_page')),
     perPage = pageSizes.includes(requested) ? requested : defaultSize,
@@ -299,9 +299,20 @@ async function sourceFields(f: FormData, existing?: Row): Promise<Row> {
   };
 }
 admin.post('/_admin/sources/add', async (c) => {
-  const row = await sourceFields(await data(c));
-  await c.get('store').write([c.get('store').insert('sources', row)]);
-  return redirect(c, '/_admin/sources', '源已添加');
+  const store = c.get('store'),
+    row = await sourceFields(await data(c)),
+    results = await store.write([store.insert('sources', row)]),
+    source = await one(c, 'sources', results[0].meta.last_row_id);
+  if (!source) throw new Error('源已保存，但无法读取，请刷新源列表');
+  const stats = await ingestSource(store, source);
+  return redirect(
+    c,
+    '/_admin/sources',
+    stats.error
+      ? undefined
+      : `源已添加并自动导入：解析 ${stats.parsed}，新增线路 ${stats.streams_new}，新增待确认 ${stats.channels_created}`,
+    stats.error ? `源已保存，自动导入失败：${stats.error}。可在源列表中重试抓取。` : undefined,
+  );
 });
 admin.post('/_admin/sources/:id/update', async (c) => {
   const store = c.get('store'),
@@ -805,29 +816,16 @@ admin.get('/_admin/profiles', async (c) => {
     );
   return page(c, 'profiles.html', { profiles: rows.map((p) => [p, p.sub_count]) });
 });
-admin.post('/_admin/profiles/add', async (c) => {
-  const f = await data(c),
-    slug = text(f, 'slug').toLowerCase();
-  if (!/^[a-z0-9_-]{1,64}$/.test(slug)) throw new Error('slug 只支持字母、数字、下划线和短横线');
+async function profilePage(c: C, profile: Row, creating = false) {
   const store = c.get('store');
-  await store.write([
-    store.insert('profiles', {
-      slug,
-      name: text(f, 'name') || slug,
-      config_json: JSON.stringify(constants.DEFAULT_PROFILE_CONFIG),
-    }),
-  ]);
-  return redirect(c, `/_admin/profiles/${slug}`, '内容视图已创建');
-});
-admin.get('/_admin/profiles/:slug', async (c) => {
-  const store = c.get('store'),
-    profile = await store.one('SELECT * FROM profiles WHERE slug=?', [c.req.param('slug')]);
-  if (!profile) throw new Error('内容视图不存在');
-  const result = c.req.query('preview') ? await renderPlaylist(store, { profile }, true) : null;
-  const pinned = await store.all(
-    'SELECT c.* FROM channels c JOIN profile_channels pc ON c.id=pc.channel_id WHERE pc.profile_id=? AND pc.include=1 ORDER BY c.name',
-    [profile.id],
-  );
+  const result =
+    !creating && c.req.query('preview') ? await renderPlaylist(store, { profile }, true) : null;
+  const pinned = creating
+    ? []
+    : await store.all(
+        'SELECT c.* FROM channels c JOIN profile_channels pc ON c.id=pc.channel_id WHERE pc.profile_id=? AND pc.include=1 ORDER BY c.name',
+        [profile.id],
+      );
   const config = configFor(profile),
     groups = await usedGroups(store),
     sources = await profileSources(store);
@@ -854,6 +852,7 @@ admin.get('/_admin/profiles/:slug', async (c) => {
     ...new Set<string>([...config.group_order, ...groupOptions.map((g) => g.value)]),
   ];
   return page(c, 'profile_detail.html', {
+    creating,
     profile,
     config,
     group_options: groupOptions,
@@ -869,13 +868,19 @@ admin.get('/_admin/profiles/:slug', async (c) => {
     preview_head: result?.text.split('\n').slice(0, 25).join('\n') ?? '',
     groups,
   });
-});
-admin.post('/_admin/profiles/:slug/update', async (c) => {
-  const store = c.get('store'),
-    profile = await store.one('SELECT * FROM profiles WHERE slug=?', [c.req.param('slug')]);
+}
+admin.get('/_admin/profiles/create/new', (c) =>
+  profilePage(c, { name: '', slug: '', cache_ttl: 30, config_json: '{}' }, true),
+);
+admin.get('/_admin/profiles/:slug', async (c) => {
+  const profile = await c
+    .get('store')
+    .one('SELECT * FROM profiles WHERE slug=?', [c.req.param('slug')]);
   if (!profile) throw new Error('内容视图不存在');
-  const f = await data(c),
-    config = configFor(profile);
+  return profilePage(c, profile);
+});
+function profileFields(f: FormData, profile: Row = {}): Row {
+  const config = configFor(profile);
   for (const key of [
     'include_groups',
     'exclude_groups',
@@ -905,6 +910,67 @@ admin.post('/_admin/profiles/:slug/update', async (c) => {
     : 'fixed';
   config.line_ending = text(f, 'line_ending') === 'crlf' ? 'crlf' : 'lf';
   config.epg_url = epgURLs(f.get('epg_url')).join(',') || null;
+  return {
+    name: text(f, 'name') || profile.slug || text(f, 'slug'),
+    config_json: JSON.stringify(config),
+    cache_ttl: Math.max(0, int(f.get('cache_ttl'), 30)),
+    updated_at: now(),
+  };
+}
+async function selectedProfileChannels(
+  store: Store,
+  f: FormData,
+  profileID?: number,
+): Promise<number[] | null> {
+  if (f.get('channel_selection_mode') !== 'multiple') return null;
+  const values = f.getAll('channel_ids').map(String);
+  if (values.some((v) => !/^[1-9]\d*$/.test(v) || !Number.isSafeInteger(Number(v))))
+    throw new Error('频道选择无效，请刷新后重试');
+  const ids = [...new Set(values.map(Number))];
+  const allowed = new Set(
+    (
+      await store.all(
+        'SELECT id FROM channels WHERE (enabled=1 AND (reviewed=1 OR auto_created=0)) OR EXISTS(SELECT 1 FROM profile_channels pc WHERE pc.profile_id=? AND pc.channel_id=channels.id AND pc.include=1)',
+        [profileID ?? null],
+      )
+    ).map((r) => r.id),
+  );
+  if (ids.some((id) => !allowed.has(id))) throw new Error('请先确认所选频道');
+  return ids;
+}
+admin.post('/_admin/profiles/add', async (c) => {
+  const f = await data(c),
+    slug = text(f, 'slug').toLowerCase(),
+    store = c.get('store');
+  if (!/^[a-z0-9_-]{1,64}$/.test(slug)) throw new Error('slug 只支持字母、数字、下划线和短横线');
+  const fields = profileFields(f),
+    config = configFor(fields);
+  await withCatalogLock(store, async () => {
+    const sources = await profileSources(store);
+    if (config.include_source_ids.some((id: number) => !sources.some((s) => s.id === id)))
+      throw new Error('所选来源不存在、已删除或保留来源已无正式频道，请刷新页面后重新选择');
+    const ids = await selectedProfileChannels(store, f);
+    await store.write([
+      store.insert('profiles', { slug, ...fields }),
+      ...(ids?.length
+        ? [
+            store.statement(
+              'INSERT INTO profile_channels(profile_id,channel_id,include) SELECT p.id,c.id,1 FROM profiles p JOIN channels c ON c.id IN (SELECT value FROM json_each(?)) WHERE p.slug=?',
+              [JSON.stringify(ids), slug],
+            ),
+          ]
+        : []),
+    ]);
+  });
+  return redirect(c, `/_admin/profiles/${slug}`, '内容视图已创建');
+});
+admin.post('/_admin/profiles/:slug/update', async (c) => {
+  const store = c.get('store'),
+    profile = await store.one('SELECT * FROM profiles WHERE slug=?', [c.req.param('slug')]);
+  if (!profile) throw new Error('内容视图不存在');
+  const f = await data(c),
+    fields = profileFields(f, profile),
+    config = configFor(fields);
   await withCatalogLock(store, async () => {
     const sources = await profileSources(store);
     if (config.include_source_ids.some((id: number) => !sources.some((s) => s.id === id)))
@@ -918,21 +984,16 @@ admin.post('/_admin/profiles/:slug/update', async (c) => {
       !checked(f, 'clear_missing_sources')
     )
       throw new Error('原选择的来源已失效，请重新选择；如需不限来源，请明确勾选移除失效来源限制');
+    const ids = await selectedProfileChannels(store, f, profile.id);
     await store.write([
-      store.update('profiles', profile.id, {
-        name: text(f, 'name') || profile.slug,
-        config_json: JSON.stringify(config),
-        cache_ttl: Math.max(0, int(f.get('cache_ttl'), 30)),
-        updated_at: now(),
-      }),
+      store.update('profiles', profile.id, fields),
+      ...(ids === null ? [] : profileChannelStatements(store, profile.id, ids)),
     ]);
   });
   return redirect(c, `/_admin/profiles/${profile.slug}`, '内容视图已保存');
 });
-admin.get('/_admin/profiles/:slug/channel-options', async (c) => {
-  const store = c.get('store'),
-    profile = await store.one('SELECT * FROM profiles WHERE slug=?', [c.req.param('slug')]);
-  if (!profile) return c.json({ error: '内容视图不存在' }, 404);
+async function profileChannelOptions(c: C, profile?: Row) {
+  const store = c.get('store');
   const channels = (await channelRows(store, true))
     .filter((ch) => ch.enabled && (ch.reviewed || !ch.auto_created))
     .sort(
@@ -942,10 +1003,11 @@ admin.get('/_admin/profiles/:slug/channel-options', async (c) => {
         a.name.localeCompare(b.name) ||
         a.id - b.id,
     );
-  const selected = await store.all(
-    'SELECT channel_id FROM profile_channels WHERE profile_id=? AND include=1',
-    [profile.id],
-  );
+  const selected = profile
+    ? await store.all('SELECT channel_id FROM profile_channels WHERE profile_id=? AND include=1', [
+        profile.id,
+      ])
+    : [];
   return c.json({
     channels: channels.map((ch) => ({
       id: ch.id,
@@ -958,7 +1020,35 @@ admin.get('/_admin/profiles/:slug/channel-options', async (c) => {
     })),
     selected: selected.map((v) => v.channel_id),
   });
+}
+admin.get('/_admin/profiles/create/channel-options', (c) => profileChannelOptions(c));
+admin.get('/_admin/profiles/:slug/channel-options', async (c) => {
+  const profile = await c
+    .get('store')
+    .one('SELECT * FROM profiles WHERE slug=?', [c.req.param('slug')]);
+  if (!profile) return c.json({ error: '内容视图不存在' }, 404);
+  return profileChannelOptions(c, profile);
 });
+function profileChannelStatements(store: Store, profileID: number, ids: number[]) {
+  const statements = [
+    store.statement(
+      'UPDATE profile_channels SET include=NULL WHERE profile_id=? AND include=1 AND (chno_override IS NOT NULL OR sort_override IS NOT NULL)',
+      [profileID],
+    ),
+    store.statement(
+      'DELETE FROM profile_channels WHERE profile_id=? AND include=1 AND chno_override IS NULL AND sort_override IS NULL',
+      [profileID],
+    ),
+  ];
+  if (ids.length)
+    statements.push(
+      store.statement(
+        'INSERT INTO profile_channels(profile_id,channel_id,include) SELECT ?,value,1 FROM json_each(?) WHERE true ON CONFLICT(profile_id,channel_id) DO UPDATE SET include=1',
+        [profileID, JSON.stringify(ids)],
+      ),
+    );
+  return statements;
+}
 async function removePinned(c: C, channelID?: number) {
   const store = c.get('store'),
     profile = await store.one('SELECT * FROM profiles WHERE slug=?', [c.req.param('slug')]);
@@ -1002,25 +1092,7 @@ admin.post('/_admin/profiles/:slug/channels', async (c) => {
     ).map((r) => r.id),
   );
   if (ids.some((id) => !allowed.has(id))) throw new Error('请先确认所选频道');
-  const payload = JSON.stringify(ids),
-    statements = [
-      store.statement(
-        'UPDATE profile_channels SET include=NULL WHERE profile_id=? AND include=1 AND (chno_override IS NOT NULL OR sort_override IS NOT NULL)',
-        [profile.id],
-      ),
-      store.statement(
-        'DELETE FROM profile_channels WHERE profile_id=? AND include=1 AND chno_override IS NULL AND sort_override IS NULL',
-        [profile.id],
-      ),
-    ];
-  if (ids.length)
-    statements.push(
-      store.statement(
-        'INSERT INTO profile_channels(profile_id,channel_id,include) SELECT ?,value,1 FROM json_each(?) WHERE true ON CONFLICT(profile_id,channel_id) DO UPDATE SET include=1',
-        [profile.id, payload],
-      ),
-    );
-  await store.write(statements);
+  await store.write(profileChannelStatements(store, profile.id, ids));
   return redirect(c, `/_admin/profiles/${profile.slug}`, '指定频道已保存');
 });
 admin.post('/_admin/profiles/:slug/delete', async (c) => {
