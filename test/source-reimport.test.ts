@@ -72,7 +72,7 @@ test('reimporting deleted feeds reuses line IDs and preserves manual channel and
           : `#EXTINF:-1,原始甲频道\n#EXTVLCOPT:http-user-agent=beta\nhttps://example.com/a.m3u8\n#EXTINF:-1,原始乙频道\nhttps://example.com/b.m3u8\n`)
       );
     };
-    const add = async (content: string) => {
+    const add = async (content: string, error = false) => {
       const response = await post('/_admin/sources/add', {
         name: '重复导入测试源',
         origin: 'inline',
@@ -84,10 +84,12 @@ test('reimporting deleted feeds reuses line IDs and preserves manual channel and
         default_region: 'beijing',
       });
       assert.equal(response.status, 303);
-      assert.equal(
-        new URL(response.headers.get('location')!, 'http://localhost').searchParams.get('err'),
-        null,
-      );
+      const message = new URL(
+        response.headers.get('location')!,
+        'http://localhost',
+      ).searchParams.get('err');
+      if (error) assert.match(message!, /源已保存.*多条保留记录/);
+      else assert.equal(message, null);
       return (await db.prepare("SELECT id FROM sources WHERE name='重复导入测试源'").first())!
         .id as number;
     };
@@ -279,7 +281,7 @@ test('reimporting deleted feeds reuses line IDs and preserves manual channel and
       .run();
     const beforeAmbiguity = await rows('SELECT * FROM streams ORDER BY id');
     const beforeSelection = await selectedSources();
-    sourceID = await add(playlist(true));
+    sourceID = await add(playlist(true), true);
     await ingest(sourceID, true);
     assert.deepEqual(await rows('SELECT * FROM streams ORDER BY id'), beforeAmbiguity);
     assert.deepEqual(await selectedSources(), beforeSelection);

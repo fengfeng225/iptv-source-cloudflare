@@ -58,6 +58,17 @@ before(async () => {
         SESSION_SECRET: 'test-secret-with-more-than-thirty-two-characters',
         ENABLE_PLAY_PROXY: 'false',
       },
+      outboundService: async (outboundRequest: Request) => {
+        const url = new URL(outboundRequest.url);
+        if (url.href !== 'https://example.com/auto-import.m3u')
+          return new Response('Unexpected external request', { status: 502 });
+        return new Response(
+          '#EXTM3U\n#EXTINF:-1 group-title="自动导入",远程导入频道\nrtsp://example.com/remote-import',
+          {
+            headers: { 'Content-Type': 'application/x-mpegurl' },
+          },
+        );
+      },
       cf: false,
     }),
   );
@@ -440,6 +451,15 @@ test('catalog and review pagination preserve filters, clamp pages and return aft
         )
       ).text();
       assert.match(invalid, /第 1 \//);
+      for (const size of [500, 1000]) {
+        const expanded = await (
+          await request(
+            `/_admin/${path}?q=${encodeURIComponent('分页测试')}&group_id=${group}&per_page=${size}`,
+          )
+        ).text();
+        assert.match(expanded, new RegExp(`<option value="${size}" selected>`));
+        assert.equal((expanded.match(new RegExp(`class="${selector}"`, 'g')) ?? []).length, 45);
+      }
     }
     const catalog = await (await request('/_admin/channels')).text();
     assert.match(catalog, /分页正式分组/);
@@ -455,6 +475,187 @@ test('catalog and review pagination preserve filters, clamp pages and return aft
       'DELETE FROM pending_channels WHERE id>=9100; DELETE FROM channels WHERE id>=9100; DELETE FROM groups WHERE id>=9100;',
     );
   }
+});
+
+test('profiles can be created with complete rules and selected channels in one submission', async () => {
+  const page = await (await request('/_admin/profiles/create/new')).text();
+  assert.match(page, /新建内容视图/);
+  for (const field of [
+    'slug',
+    'include_groups',
+    'include_source_ids',
+    'group_order',
+    'epg_url',
+    'channel_selection_mode',
+  ])
+    assert.match(page, new RegExp(`name="${field}"`));
+  const options = (await (await request('/_admin/profiles/create/channel-options')).json()) as any;
+  assert.ok(options.channels.some((ch: any) => ch.id === 1));
+  assert.deepEqual(options.selected, []);
+  const fields = {
+    slug: 'one-step-profile',
+    name: '一次创建完整视图',
+    group_selection_mode: 'multiple',
+    include_source_ids: ['1'],
+    include_groups: ['央视'],
+    group_order: ['央视'],
+    epg_url: 'https://example.com/epg.xml\nhttps://example.com/extra.xml.gz',
+    max_streams_per_channel: '0',
+    cache_ttl: '0',
+    channel_selection_mode: 'multiple',
+    channel_ids: ['1', '2'],
+  };
+  const created = await post('/_admin/profiles/add', fields);
+  assert.equal(new URL(created.headers.get('location')!, origin).searchParams.get('err'), null);
+  const profile = await db.prepare("SELECT * FROM profiles WHERE slug='one-step-profile'").first();
+  assert.ok(profile);
+  assert.equal(profile.cache_ttl, 0);
+  const config = JSON.parse(profile.config_json);
+  assert.deepEqual(config.include_source_ids, [1]);
+  assert.deepEqual(config.include_groups, ['央视']);
+  assert.deepEqual(config.group_order, ['央视']);
+  assert.equal(config.max_streams_per_channel, 0);
+  assert.equal(config.epg_url, 'https://example.com/epg.xml,https://example.com/extra.xml.gz');
+  const selected = () =>
+    db
+      .prepare(
+        'SELECT channel_id FROM profile_channels WHERE profile_id=? AND include=1 ORDER BY channel_id',
+      )
+      .bind(profile.id)
+      .all();
+  assert.deepEqual(
+    (await selected()).results.map((r: any) => r.channel_id),
+    [1, 2],
+  );
+  const edited = await post('/_admin/profiles/one-step-profile/update', {
+    ...fields,
+    name: '已修改',
+    channel_ids: ['2'],
+  });
+  assert.equal(new URL(edited.headers.get('location')!, origin).searchParams.get('err'), null);
+  assert.deepEqual(
+    (await selected()).results.map((r: any) => r.channel_id),
+    [2],
+  );
+  await db.prepare('UPDATE channels SET enabled=0 WHERE id=2').run();
+  try {
+    const retained = await post('/_admin/profiles/one-step-profile/update', {
+      ...fields,
+      channel_ids: ['2'],
+    });
+    assert.equal(new URL(retained.headers.get('location')!, origin).searchParams.get('err'), null);
+    assert.deepEqual(
+      (await selected()).results.map((r: any) => r.channel_id),
+      [2],
+    );
+    const disabled = await post('/_admin/profiles/add', {
+      ...fields,
+      slug: 'disabled-channel-profile',
+      channel_ids: ['2'],
+    });
+    assert.ok(new URL(disabled.headers.get('location')!, origin).searchParams.get('err'));
+    assert.equal(
+      await scalar("SELECT count(*) FROM profiles WHERE slug='disabled-channel-profile'"),
+      0,
+    );
+  } finally {
+    await db.prepare('UPDATE channels SET enabled=1 WHERE id=2').run();
+  }
+  const invalid = await post('/_admin/profiles/add', {
+    ...fields,
+    slug: 'invalid-channel-profile',
+    channel_ids: ['999999'],
+  });
+  assert.ok(new URL(invalid.headers.get('location')!, origin).searchParams.get('err'));
+  assert.equal(
+    await scalar("SELECT count(*) FROM profiles WHERE slug='invalid-channel-profile'"),
+    0,
+  );
+  const badSource = await post('/_admin/profiles/add', {
+    ...fields,
+    slug: 'invalid-source-profile',
+    include_source_ids: ['999999'],
+  });
+  assert.ok(new URL(badSource.headers.get('location')!, origin).searchParams.get('err'));
+  assert.equal(
+    await scalar("SELECT count(*) FROM profiles WHERE slug='invalid-source-profile'"),
+    0,
+  );
+  // Older clients that submit only the name and slug retain the normal defaults.
+  await post('/_admin/profiles/add', { slug: 'minimal-profile', name: '默认视图' });
+  assert.equal(
+    JSON.parse(
+      (await db.prepare("SELECT config_json FROM profiles WHERE slug='minimal-profile'").first())
+        .config_json,
+    ).max_streams_per_channel,
+    3,
+  );
+});
+
+test('new sources automatically import inline and uploaded playlists and retain failed feeds for retry', async () => {
+  const content =
+    '#EXTM3U\n#EXTINF:-1 group-title="自动导入",自动导入频道\nrtsp://example.com/auto-import';
+  for (const type of ['inline', 'upload', 'url']) {
+    let response;
+    if (type === 'upload') {
+      const body = new FormData();
+      body.set('name', '自动导入上传');
+      body.set('origin', 'upload');
+      body.set('format', 'auto');
+      body.set('headers_json', '{}');
+      body.set('playlist_file', new Blob([content], { type: 'text/plain' }), 'channels.m3u');
+      const encoded = new Request(origin, { method: 'POST', body });
+      response = await request('/_admin/sources/add', {
+        method: 'POST',
+        body: await encoded.arrayBuffer(),
+        headers: { origin, 'content-type': encoded.headers.get('content-type')! },
+      });
+    } else if (type === 'url') {
+      response = await post('/_admin/sources/add', {
+        name: '自动导入网址',
+        origin: 'url',
+        url: 'https://example.com/auto-import.m3u',
+        format: 'auto',
+        headers_json: '{}',
+      });
+    } else {
+      response = await post('/_admin/sources/add', {
+        name: '自动导入文本',
+        origin: type,
+        format: 'm3u',
+        inline_text: content,
+        headers_json: '{}',
+      });
+    }
+    assert.equal(new URL(response.headers.get('location')!, origin).searchParams.get('err'), null);
+    const source = await db
+      .prepare('SELECT * FROM sources WHERE name=?')
+      .bind(type === 'upload' ? '自动导入上传' : type === 'url' ? '自动导入网址' : '自动导入文本')
+      .first();
+    const line = await db
+      .prepare('SELECT * FROM streams WHERE source_id=?')
+      .bind(source.id)
+      .first();
+    assert.ok(line?.pending_channel_id, 'new lines enter review without an extra fetch');
+    assert.equal(line.channel_id, null);
+    assert.ok(source.last_fetch_at);
+    await post(`/_admin/sources/${source.id}/fetch`);
+    assert.equal(await scalar('SELECT count(*) FROM streams WHERE source_id=?', source.id), 1);
+  }
+  const failed = await post('/_admin/sources/add', {
+    name: '失败仍保留',
+    origin: 'url',
+    url: 'http://127.0.0.1/channels.m3u',
+    format: 'auto',
+    headers_json: '{}',
+  });
+  assert.match(
+    new URL(failed.headers.get('location')!, origin).searchParams.get('err')!,
+    /已保存.*导入失败/,
+  );
+  const saved = await db.prepare("SELECT * FROM sources WHERE name='失败仍保留'").first();
+  assert.ok(saved?.last_error);
+  assert.equal(await scalar('SELECT count(*) FROM streams WHERE source_id=?', saved.id), 0);
 });
 
 test('profile source selection isolates merged channel lines and groups support multiple selections', async () => {
